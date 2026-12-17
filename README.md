@@ -13,6 +13,13 @@ dashboard.
 
 - **Landing page** with product overview and one-click demo sign-in
 - **Authentication** — register / login with scrypt-hashed passwords and session tokens
+- **Forgot / reset password** — "Forgot password?" on the sign-in screen emails a
+  secure reset link (SHA-256-hashed token stored server-side, 30-minute expiry,
+  single use, generic response so account existence is never revealed; resetting
+  signs out all existing sessions). Email is sent via [Resend](https://resend.com)
+  when `RESEND_API_KEY` and `EMAIL_FROM` are set; without them no email is sent and
+  the UI says so honestly. In local development only (never on Vercel/production)
+  the API response includes the reset link so the flow can be tested end to end.
 - **Dashboard** — project & task stats, completion rate, tasks-by-status chart,
   open-work-by-priority donut chart, recent activity, tasks assigned to you
 - **Projects** — create with colour, search, progress tracking, member management
@@ -52,7 +59,7 @@ dashboard.
 - **Database:**
   - Production (Vercel): **PostgreSQL** via `DATABASE_URL` — tables `pm_users`,
     `pm_projects`, `pm_tasks`, `pm_comments`, `pm_notifications`, `pm_activity`,
-    `pm_invites`, `pm_sessions` are auto-created and seeded on first run, so data is permanent.
+    `pm_invites`, `pm_password_resets`, `pm_sessions` are auto-created and seeded on first run, so data is permanent.
   - Local development: zero-setup JSON file (`data.json`) fallback when
     `DATABASE_URL` is not set.
 
@@ -73,11 +80,20 @@ On Vercel, add `DATABASE_URL` in **Project → Settings → Environment Variable
 (Production) and redeploy. `GET /api/health` reports which storage is active
 (`"postgres"` or `"json-file"`).
 
+For password-reset emails, also add (Production) and redeploy:
+
+```bash
+RESEND_API_KEY=re_your_resend_api_key
+EMAIL_FROM=FlowBoard <onboarding@resend.dev>   # or a verified-domain sender
+APP_URL=https://flowboard-pm-gray.vercel.app   # optional; defaults to request host
+```
+
 ## API overview
 
 | Method | Route | Description |
 |--------|-------|-------------|
 | POST | `/api/auth/register` · `/api/auth/login` · `/api/auth/logout` | Authentication |
+| POST | `/api/auth/forgot-password` · `/api/auth/reset-password` | Password reset (emailed link) |
 | GET | `/api/dashboard` | Stats, charts data, my tasks, activity |
 | GET/POST | `/api/projects` | List / create projects |
 | GET/PATCH/DELETE | `/api/projects/:id` | Board data / edit / delete project |

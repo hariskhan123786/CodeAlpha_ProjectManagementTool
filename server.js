@@ -5,7 +5,8 @@
  * Storage:
  *  - If DATABASE_URL is set (Vercel/production): PostgreSQL, tables prefixed
  *    pm_ (pm_users, pm_projects, pm_tasks, pm_comments, pm_notifications,
- *    pm_activity, pm_invites, pm_sessions). Tables are auto-created and seeded on first run,
+ *    pm_activity, pm_invites, pm_password_resets, pm_sessions). Tables are
+ *    auto-created and seeded on first run,
  *    so data is permanent across deployments.
  *  - Otherwise (local dev): a JSON file (data.json) — zero setup.
  */
@@ -70,6 +71,7 @@ function seed() {
       { id: 'n_1', userId: haris.id, text: 'Ali Raza commented on "Landing page design".', read: false, createdAt: now() },
     ],
     invites: [],
+    password_resets: [],
     activity: [
       { id: 'a_1', projectId: p1.id, userId: haris.id, text: 'Haris Khan created the project.', createdAt: now() },
       { id: 'a_2', projectId: p1.id, userId: ali.id, text: 'Ali Raza commented on "Landing page design".', createdAt: now() },
@@ -79,7 +81,7 @@ function seed() {
 }
 
 /* ---------------- Storage layer ---------------- */
-const TABLES = ['users', 'projects', 'tasks', 'comments', 'notifications', 'activity', 'invites'];
+const TABLES = ['users', 'projects', 'tasks', 'comments', 'notifications', 'activity', 'invites', 'password_resets'];
 let pool = null;
 if (process.env.DATABASE_URL) {
   const { Pool } = require('pg');
@@ -241,6 +243,50 @@ function generateDeadlineReminders(db){
   return created;
 }
 
+
+/* ---------------- Password reset ---------------- */
+const RESET_TTL_MS = 30 * 60 * 1000; // 30 minutes
+const hashResetToken = token => crypto.createHash('sha256').update(String(token)).digest('hex');
+const emailConfigured = () => !!(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
+// Dev-only convenience: the raw reset link is returned in the API response
+// ONLY outside Vercel / production, so the flow can be tested locally.
+// In production the link is delivered by email only, never in a response.
+const exposeDevResetLink = () => !process.env.VERCEL && process.env.NODE_ENV !== 'production';
+const forgotAttempts = new Map(); // email+ip -> [timestamps] (best-effort, per instance)
+function forgotRateLimited(key) {
+  const cutoff = Date.now() - 15 * 60 * 1000;
+  const hits = (forgotAttempts.get(key) || []).filter(t => t > cutoff);
+  hits.push(Date.now());
+  forgotAttempts.set(key, hits);
+  return hits.length > 5;
+}
+function appOrigin(req) {
+  if (process.env.APP_URL) return String(process.env.APP_URL).replace(/\/$/, '');
+  const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+  const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost';
+  return `${proto}://${host}`;
+}
+async function sendResetEmail(to, resetLink) {
+  const res = await fetch(process.env.RESEND_API_URL || 'https://api.resend.com/emails', {
+    method: 'POST',
+    headers: { 'Authorization': `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      from: process.env.EMAIL_FROM,
+      to: [to],
+      subject: 'Reset your FlowBoard password',
+      text: `We received a request to reset your FlowBoard password.\n\nOpen this link to choose a new password (valid for 30 minutes, single use):\n${resetLink}\n\nIf you did not request this, you can ignore this email - your password will not change.`,
+      html: `<p>We received a request to reset your <b>FlowBoard</b> password.</p>`
+        + `<p><a href="${resetLink}">Choose a new password</a> - this link is valid for 30 minutes and can be used once.</p>`
+        + `<p>If you did not request this, you can ignore this email. Your password will not change.</p>`,
+    }),
+  });
+  if (!res.ok) throw new Error(`Resend responded ${res.status}`);
+}
+function pruneResets(db) {
+  const cutoff = Date.now() - RESET_TTL_MS;
+  db.password_resets = db.password_resets.filter(r => !r.usedAt && new Date(r.expiresAt).getTime() > cutoff);
+}
+
 function send(res, status, data) {
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(data));
@@ -318,6 +364,56 @@ async function handler(req, res) {
       return send(res, 200, { token, user: publicUser(user) });
     }
 
+
+    if (pathname === '/api/auth/forgot-password' && req.method === 'POST') {
+      // Generic response either way: never reveal whether the email exists.
+      const generic = { ok: true, emailConfigured: emailConfigured(),
+        message: 'If an account exists for that email, a password reset link has been sent. The link expires in 30 minutes.' };
+      const email = String(body.email || '').toLowerCase().trim();
+      const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || forgotRateLimited(`${email}|${ip}`))
+        return send(res, 200, generic);
+      const account = db.users.find(u => u.email === email);
+      if (!account) return send(res, 200, generic);
+      pruneResets(db);
+      // A new request invalidates any earlier unused links for this account.
+      db.password_resets = db.password_resets.filter(r => r.userId !== account.id);
+      const rawToken = crypto.randomBytes(32).toString('hex');
+      db.password_resets.push({ id: id(), userId: account.id, tokenHash: hashResetToken(rawToken),
+        expiresAt: new Date(Date.now() + RESET_TTL_MS).toISOString(), usedAt: null, createdAt: now() });
+      await save();
+      const resetLink = `${appOrigin(req)}/?reset=${rawToken}`;
+      if (emailConfigured()) {
+        try { await sendResetEmail(account.email, resetLink); }
+        catch (e) { console.error('Password reset email failed:', e.message); }
+      } else {
+        console.warn('Password reset requested but RESEND_API_KEY / EMAIL_FROM are not configured; no email sent.');
+      }
+      return send(res, 200, exposeDevResetLink() ? { ...generic, devResetLink: resetLink } : generic);
+    }
+    if (pathname === '/api/auth/reset-password/validate' && req.method === 'POST') {
+      const row = db.password_resets.find(r => r.tokenHash === hashResetToken(body.token || ''));
+      const valid = !!row && !row.usedAt && new Date(row.expiresAt) > new Date();
+      return send(res, 200, { valid });
+    }
+    if (pathname === '/api/auth/reset-password' && req.method === 'POST') {
+      const newPassword = String(body.newPassword || body.password || '');
+      if (newPassword.length < 6)
+        return send(res, 400, { error: 'New password must be at least 6 characters.' });
+      const row = db.password_resets.find(r => r.tokenHash === hashResetToken(body.token || ''));
+      if (!row || row.usedAt || new Date(row.expiresAt) <= new Date())
+        return send(res, 400, { error: 'This reset link is invalid or has expired. Please request a new one.' });
+      const account = db.users.find(u => u.id === row.userId);
+      if (!account) return send(res, 400, { error: 'This reset link is invalid or has expired. Please request a new one.' });
+      const p = hashPassword(newPassword); account.salt = p.salt; account.passwordHash = p.hash;
+      row.usedAt = now(); // single use
+      db.password_resets = db.password_resets.filter(r => r.userId !== account.id || r.id === row.id);
+      // Force every existing session to sign in again with the new password.
+      Object.keys(db.sessions).forEach(k => { if (db.sessions[k] === account.id) delete db.sessions[k]; });
+      await save();
+      return send(res, 200, { ok: true, message: 'Password updated. Sign in with your new password.' });
+    }
+
     if (parts[0]==='api' && parts[1]==='invites' && parts[2] && req.method==='GET') {
       const invite=db.invites.find(x=>x.code===parts[2]);
       if(!invite) return send(res,404,{error:'Invite not found.'});
@@ -382,6 +478,7 @@ async function handler(req, res) {
       if (String(body.newPassword || '').length < 6)
         return send(res, 400, { error: 'New password must be at least 6 characters.' });
       const p = hashPassword(body.newPassword); user.salt = p.salt; user.passwordHash = p.hash;
+      db.password_resets = db.password_resets.filter(r => r.userId !== user.id);
       await save(); return send(res, 200, { ok: true });
     }
     if (pathname === '/api/me' && req.method === 'DELETE') {

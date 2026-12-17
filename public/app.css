@@ -361,3 +361,17 @@ html[data-theme="dark"] .seg button.on{background:var(--accent);color:#fff}
 /* Hide empty toast pill (black dot at bottom center) */
 #toast{opacity:0;visibility:hidden;pointer-events:none}
 #toast.show{opacity:1;visibility:visible}
+
+/* Forgot / reset password */
+.forgot-row{display:flex;justify-content:flex-end;margin:-6px 0 16px}
+.forgot-row button{font-size:13px;font-weight:700;color:var(--accent)}
+.forgot-row button:hover{text-decoration:underline}
+.success-box{background:#DDEEE7;color:#1F6F5B;font-size:13px;font-weight:600;padding:10px 14px;border-radius:12px;margin-bottom:14px;line-height:1.55}
+.warn-box{background:#F6EBCB;color:#8A5E10;font-size:13px;font-weight:600;padding:10px 14px;border-radius:12px;margin-bottom:14px;line-height:1.55;word-break:break-word}
+.warn-box a{color:var(--accent);font-weight:800;text-decoration:underline}
+html[data-theme="dark"] .success-box{background:#14332A;color:#7FD1B9}
+html[data-theme="dark"] .warn-box{background:#3A2E10;color:#F2CE84}
+#auth-submit:disabled{opacity:.55;cursor:not-allowed}
+/* Hide empty toast pill (black dot at bottom center) — keep last */
+#toast{opacity:0;visibility:hidden;pointer-events:none}
+#toast.show{opacity:1;visibility:visible}

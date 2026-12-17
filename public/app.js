@@ -153,8 +153,13 @@ function renderLanding(){
 }
 
 /* ================= Auth ================= */
-function renderAuth(mode){
-  const isLogin=mode==='login';
+function renderAuth(mode,resetToken){
+  const isLogin=mode==='login', isForgot=mode==='forgot', isReset=mode==='reset';
+  const title=isLogin?'Welcome back':isForgot?'Forgot your password?':isReset?'Set a new password':'Create your workspace';
+  const sub=isLogin?'Sign in to pick up right where your team left off.'
+    :isForgot?'Enter the email you signed up with and we will send you a secure reset link. It expires in 30 minutes.'
+    :isReset?'Choose a new password for your account. This link can be used once.'
+    :'Free forever for small teams. Your first board takes a minute.';
   $('#root').innerHTML=`<div class="auth-wrap">
     <div class="auth-side"><img src="https://images.unsplash.com/photo-1497366216548-37526070297c?auto=format&fit=crop&w=1400&q=80" alt="Modern workspace">
       <div class="veil"></div><div class="quote"><h2>“The board is the plan.<br>The plan is the board.”</h2>
@@ -162,29 +167,58 @@ function renderAuth(mode){
     <div class="auth-main"><div class="auth-card rise">
       <button class="back-link" onclick="renderLanding()">← Back to home</button>
       <div style="margin-top:22px">${logoHtml}</div>
-      <h2>${isLogin?'Welcome back':'Create your workspace'}</h2>
-      <p class="sub">${isLogin?'Sign in to pick up right where your team left off.':'Free forever for small teams. Your first board takes a minute.'}</p>
+      <h2>${title}</h2>
+      <p class="sub">${sub}</p>
       <div id="auth-error"></div>
       <form id="auth-form">
-        ${isLogin?'':`<div class="field"><label>Full name</label><input name="name" required placeholder="e.g. Haris Khan" autocomplete="name"></div>
+        ${mode==='register'?`<div class="field"><label>Full name</label><input name="name" required placeholder="e.g. Haris Khan" autocomplete="name"></div>
         <div class="form-row"><div class="field"><label>Username</label><input name="username" required placeholder="your username" autocomplete="username"></div>
-        <div class="field"><label>Email</label><input name="email" type="email" required placeholder="you@email.com" autocomplete="email"></div></div>`}
+        <div class="field"><label>Email</label><input name="email" type="email" required placeholder="you@email.com" autocomplete="email"></div></div>`:''}
         ${isLogin?`<div class="field"><label>Username or email</label><input name="login" required placeholder="your username" autocomplete="username"></div>`:''}
-        <div class="field"><label>Password</label><input name="password" type="password" required minlength="6" placeholder="••••••••" autocomplete="${isLogin?'current-password':'new-password'}"></div>
-        <button class="btn accent" style="width:100%;justify-content:center;padding:13px" type="submit">${isLogin?'Sign in':'Create account'} ${ic('arrow')}</button>
+        ${isForgot?`<div class="field"><label>Email</label><input name="email" type="email" required placeholder="you@email.com" autocomplete="email"></div>`:''}
+        ${isReset?`<div class="field"><label>New password</label><input name="password" type="password" required minlength="6" placeholder="••••••••" autocomplete="new-password"></div>
+        <div class="field"><label>Confirm new password</label><input name="confirm" type="password" required minlength="6" placeholder="••••••••" autocomplete="new-password"></div>`:''}
+        ${isLogin||mode==='register'?`<div class="field"><label>Password</label><input name="password" type="password" required minlength="6" placeholder="••••••••" autocomplete="${isLogin?'current-password':'new-password'}"></div>`:''}
+        ${isLogin?`<div class="forgot-row"><button type="button" onclick="renderAuth('forgot')">Forgot password?</button></div>`:''}
+        <button class="btn accent" id="auth-submit" style="width:100%;justify-content:center;padding:13px" type="submit">${isLogin?'Sign in':isForgot?'Send reset link':isReset?'Reset password':'Create account'} ${ic('arrow')}</button>
       </form>
       <p class="auth-switch">${isLogin?`New to FlowBoard? <button onclick="renderAuth('register')">Create an account</button>`
+        :isForgot||isReset?`Remembered it? <button onclick="renderAuth('login')">Back to sign in</button>`
         :`Already have an account? <button onclick="renderAuth('login')">Sign in</button>`}</p>
     </div></div></div>`;
+  const showError=msg=>{$('#auth-error').innerHTML=`<div class="error-box">${esc(msg)}</div>`};
+  if(isReset){
+    api('/api/auth/reset-password/validate',{method:'POST',body:{token:resetToken||''}})
+      .then(d=>{if(!d.valid){showError('This reset link is invalid or has expired. Please request a new one.');const b=$('#auth-submit');if(b)b.disabled=true}})
+      .catch(()=>{});
+  }
   $('#auth-form').onsubmit=async e=>{
     e.preventDefault();
     const fd=Object.fromEntries(new FormData(e.target));
+    const btn=$('#auth-submit');btn.disabled=true;
     try{
-      const data=await api(isLogin?'/api/auth/login':'/api/auth/register',{method:'POST',body:fd});
-      state.token=data.token;state.user=data.user;localStorage.setItem('fb_token',data.token);
-      toast(`Welcome${isLogin?' back':''}, ${data.user.name.split(' ')[0]}!`);
-      if(await acceptPendingInvite()){renderApp()}else enterApp();
-    }catch(err){$('#auth-error').innerHTML=`<div class="error-box">${esc(err.message)}</div>`}
+      if(isForgot){
+        const data=await api('/api/auth/forgot-password',{method:'POST',body:{email:fd.email}});
+        let html=`<div class="success-box">${esc(data.message)}</div>`;
+        if(data.devResetLink)
+          html+=`<div class="warn-box">Local development only — email is not sent here. <a href="${esc(data.devResetLink)}">Open your reset link</a></div>`;
+        else if(!data.emailConfigured)
+          html+=`<div class="warn-box">Heads up: password reset email is not configured on this server yet (RESEND_API_KEY / EMAIL_FROM), so no email can be delivered right now. Please contact the workspace admin.</div>`;
+        $('#auth-error').innerHTML=html;
+        e.target.reset();
+      }else if(isReset){
+        if(fd.password!==fd.confirm){showError('Passwords do not match.');btn.disabled=false;return}
+        await api('/api/auth/reset-password',{method:'POST',body:{token:resetToken||'',newPassword:fd.password}});
+        toast('Password updated — sign in with your new password');
+        renderAuth('login');
+      }else{
+        const data=await api(isLogin?'/api/auth/login':'/api/auth/register',{method:'POST',body:fd});
+        state.token=data.token;state.user=data.user;localStorage.setItem('fb_token',data.token);
+        toast(`Welcome${isLogin?' back':''}, ${data.user.name.split(' ')[0]}!`);
+        if(await acceptPendingInvite()){renderApp()}else enterApp();
+      }
+    }catch(err){showError(err.message)}
+    finally{const b=$('#auth-submit');if(b)b.disabled=false}
   };
   window.scrollTo(0,0);
 }
@@ -1013,6 +1047,8 @@ function openProjectEditModal(){
 
 /* ================= Boot ================= */
 (async()=>{
+  const resetToken=new URLSearchParams(location.search).get('reset');
+  if(resetToken){history.replaceState({},'',location.pathname);renderAuth('reset',resetToken);return}
   const inviteCode=new URLSearchParams(location.search).get('invite');
   if(inviteCode){localStorage.setItem('fb_invite',inviteCode);history.replaceState({},'',location.pathname)}
   if(state.token){
