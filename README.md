@@ -1,0 +1,102 @@
+# FlowBoard — Project Management Tool
+
+**Live demo:** https://flowboard-pm-gray.vercel.app
+
+**Work, beautifully organised.** A Trello-style project management web app with Kanban
+boards, task assignment, priorities, due dates, comments, notifications and an admin
+dashboard.
+
+> CodeAlpha Full Stack Development Internship — Task 3: Project Management Tool
+> **Developed by Haris Khan**
+
+## Features
+
+- **Landing page** with product overview and one-click demo sign-in
+- **Authentication** — register / login with scrypt-hashed passwords and session tokens
+- **Dashboard** — project & task stats, completion rate, tasks-by-status chart,
+  open-work-by-priority donut chart, recent activity, tasks assigned to you
+- **Projects** — create with colour, search, progress tracking, member management
+  (add members by username or email)
+- **Kanban board** — To Do / In Progress / Review / Done columns with drag-and-drop
+  (touch drag handle + tap-to-move on mobile), search + priority / assignee / label /
+  due-date filters, sorting, assignee avatars on every card
+- **Tasks** — create / edit / delete, assignee, priority (High/Medium/Low), due dates
+  with overdue highlighting, labels, **subtasks** (assignee + due date each) and
+  **file attachments** (up to 8 files, ~3 MB each, downloadable by members)
+- **Comments** on every task, **full activity history** per project (search + type
+  filter) and on the dashboard
+- **Email invites** — secure invite links (7-day expiry) generated per project;
+  accepting after sign-in / registration joins the project automatically
+- **Notifications** — assignments, comments, column moves and **deadline reminders**
+  (configurable lead time), with unread badge
+- **Calendar** — month view of every task deadline plus upcoming list
+- **Global search** (Ctrl+K) — projects, tasks and people
+- **Settings** — profile, job title/bio, accent colour, **dark / light theme**,
+  compact layout, notification + deadline-reminder preferences, password change,
+  account deletion
+- **Task checklists** with progress on every card, project deadline & status
+- **Team view** — members across your projects
+- **Admin dashboard** — workspace-wide users / projects / tasks stats, user and
+  project management (admin account only)
+- **Fully responsive** — sidebar on desktop, bottom navigation on mobile
+
+## Demo accounts
+
+| Role  | Username / Email            | Password    |
+|-------|-----------------------------|-------------|
+
+## Tech stack
+
+- **Backend:** Node.js (built-in `http`, no framework), REST API
+- **Frontend:** Vanilla HTML/CSS/JS single-page app, Fraunces + Inter fonts, Lucide icons
+- **Database:**
+  - Production (Vercel): **PostgreSQL** via `DATABASE_URL` — tables `pm_users`,
+    `pm_projects`, `pm_tasks`, `pm_comments`, `pm_notifications`, `pm_activity`,
+    `pm_invites`, `pm_sessions` are auto-created and seeded on first run, so data is permanent.
+  - Local development: zero-setup JSON file (`data.json`) fallback when
+    `DATABASE_URL` is not set.
+
+## Run locally
+
+```bash
+npm install   # only needed for the pg driver in production
+npm start     # http://localhost:3000
+```
+
+To use PostgreSQL, set the environment variable:
+
+```bash
+DATABASE_URL=postgres://user:password@host:5432/dbname npm start
+```
+
+On Vercel, add `DATABASE_URL` in **Project → Settings → Environment Variables**
+(Production) and redeploy. `GET /api/health` reports which storage is active
+(`"postgres"` or `"json-file"`).
+
+## API overview
+
+| Method | Route | Description |
+|--------|-------|-------------|
+| POST | `/api/auth/register` · `/api/auth/login` · `/api/auth/logout` | Authentication |
+| GET | `/api/dashboard` | Stats, charts data, my tasks, activity |
+| GET/POST | `/api/projects` | List / create projects |
+| GET/PATCH/DELETE | `/api/projects/:id` | Board data / edit / delete project |
+| POST/DELETE | `/api/projects/:id/members[/:userId]` | Manage members |
+| POST | `/api/projects/:id/tasks` | Create task |
+| PATCH/DELETE | `/api/tasks/:id` | Update (incl. column move) / delete task |
+| POST | `/api/tasks/:id/comments` | Add comment |
+| GET/POST | `/api/notifications` · `/api/notifications/read` | Notifications |
+| GET | `/api/admin/overview` | Admin stats (admin only) |
+| DELETE | `/api/admin/users/:id` · `/api/admin/projects/:id` | Admin management |
+
+## Project structure
+
+```
+server.js          Backend API + storage layer (Postgres / JSON fallback)
+public/index.html  Frontend SPA (landing, auth, dashboard, board, admin)
+vercel.json        Vercel deployment config (Node server preset)
+```
+
+---
+
+Developed by **Haris Khan** · CodeAlpha Full Stack Internship

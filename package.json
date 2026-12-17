@@ -1,0 +1,11 @@
+{
+  "name": "codealpha-project-management-tool",
+  "version": "2.0.0",
+  "description": "FlowBoard - Project Management Tool (CodeAlpha Full Stack Internship Task 3) by Haris Khan",
+  "author": "Haris Khan",
+  "license": "MIT",
+  "main": "server.js",
+  "scripts": { "start": "node server.js", "dev": "node server.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "pg": "^8.13.1" }
+}

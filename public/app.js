@@ -1,0 +1,1030 @@
+
+/* FlowBoard frontend — Developed by Haris Khan */
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ICONS={
+dash:'<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>',
+board:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="M15 3v10"/>',
+users:'<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+bell:'<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
+search:'<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>',
+plus:'<path d="M5 12h14"/><path d="M12 5v14"/>',
+cal:'<path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/>',
+clock:'<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+msg:'<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/>',
+activity:'<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
+chart:'<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
+check:'<circle cx="12" cy="12" r="10"/><path d="m16 9-5.5 5.5L8 12"/>',
+x:'<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+arrow:'<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+shield:'<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
+layers:'<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/>',
+zap:'<path d="M15.914 4a1.5 1.5 0 0 0-2.474-1.561l-9 9A1.5 1.5 0 0 0 5.5 14h4.002a.5.5 0 0 1 .471.666L8.086 20a1.5 1.5 0 0 0 2.475 1.56l9-9A1.5 1.5 0 0 0 18.5 10h-3.997a.5.5 0 0 1-.472-.667z"/>',
+target:'<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+trend:'<path d="M16 7h6v6"/><path d="m22 7-8.5 8.5-5-5L2 17"/>',
+logout:'<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
+trash:'<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+flag:'<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/>',
+userPlus:'<path d="M2 21a8 8 0 0 1 13.292-6"/><circle cx="10" cy="8" r="5"/><path d="M16 19h6"/><path d="M19 16v6"/>',
+folder:'<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+gear:'<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+edit:'<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
+moon:'<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
+paperclip:'<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+link:'<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+list:'<path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/>',
+download:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+};
+const ic=(n,cls='')=>`<span class="ic ${cls}"><svg viewBox="0 0 24 24">${ICONS[n]||''}</svg></span>`;
+const AV_COLORS=['#E85D26','#1F6F5B','#B7791F','#7A4E2D','#33526B','#8C3B2E','#4E6B3A','#5B4A8A'];
+const avColor=name=>AV_COLORS[[...String(name||'?')].reduce((a,c)=>a+c.charCodeAt(0),0)%AV_COLORS.length];
+const initials=name=>String(name||'?').trim().split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase();
+const avatar=(u,size)=>u?`<span class="avatar" title="${esc(u.name)}" style="background:${avColor(u.name)}${size?`;width:${size}px;height:${size}px;font-size:${Math.round(size*.34)}px`:''}">${esc(initials(u.name))}</span>`:'';
+const logoHtml=`<span class="logo"><span class="logo-mark"><i></i><i></i><i></i></span>FlowBoard</span>`;
+const fmtDate=d=>{if(!d)return'';const t=new Date(d+'T00:00:00');return isNaN(t)?d:t.toLocaleDateString('en-GB',{day:'numeric',month:'short'})};
+const timeAgo=iso=>{const s=(Date.now()-new Date(iso))/1e3;if(s<60)return'just now';if(s<3600)return Math.floor(s/60)+'m ago';if(s<86400)return Math.floor(s/3600)+'h ago';return Math.floor(s/86400)+'d ago'};
+const todayStr=()=>new Date().toISOString().slice(0,10);
+let toastTimer;
+function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),3200)}
+
+document.documentElement.dataset.theme=localStorage.getItem('fb_theme')||'light';
+const state={token:localStorage.getItem('fb_token')||'',user:null,view:'dashboard',projectId:null,board:null,
+  filters:{q:'',priority:'',assignee:'',label:'',due:'',sort:'manual'},activityQ:'',activityType:'',activityShowAll:false,unread:0,projectSearch:'',calOffset:0,teamSearch:''};
+async function api(path,opts={}){
+  const res=await fetch(path,{method:opts.method||'GET',headers:{'Content-Type':'application/json',
+    ...(state.token?{Authorization:'Bearer '+state.token}:{})},
+    body:opts.body?JSON.stringify(opts.body):undefined});
+  const data=await res.json().catch(()=>({}));
+  if(!res.ok)throw new Error(data.error||'Something went wrong.');
+  return data;
+}
+
+function currentTheme(){return document.documentElement.dataset.theme||'light'}
+async function setTheme(theme,save=true){
+  document.documentElement.dataset.theme=theme;localStorage.setItem('fb_theme',theme);
+  if(save&&state.user){try{await saveSettings({...(state.user.settings||{}),theme})}catch(e){}}
+  if(state.user)renderApp();else renderLanding();
+}
+function themeBtn(){return `<button class="icon-btn bell-btn theme-toggle" title="Toggle dark / light theme" onclick="setTheme(currentTheme()==='dark'?'light':'dark')">${ic(currentTheme()==='dark'?'sun':'moon')}</button>`}
+async function acceptPendingInvite(){
+  const code=localStorage.getItem('fb_invite');if(!code||!state.user)return false;
+  try{const d=await api('/api/invites/accept',{method:'POST',body:{code}});
+    localStorage.removeItem('fb_invite');toast(`Joined ${d.project.name}`);state.projectId=d.project.id;state.view='board';return true;
+  }catch(e){localStorage.removeItem('fb_invite');toast(e.message);return false}
+}
+/* ================= Landing ================= */
+function renderLanding(){
+  $('#root').innerHTML=`
+  <header class="topbar"><div class="topbar-in">${logoHtml}
+    <nav class="nav-links"><a href="#features">Features</a><a href="#how">How it works</a><a href="#why">Why FlowBoard</a></nav>
+    <div style="display:flex;gap:10px;align-items:center">${themeBtn()}<button class="btn ghost sm" onclick="renderAuth('login')">Sign in</button>
+    <button class="btn accent sm" onclick="renderAuth('register')">Get started</button></div>
+  </div></header>
+  <section class="hero">
+    <div class="rise">
+      <span class="eyebrow">Project management, minus the chaos</span>
+      <h1>Work, <em>beautifully</em> organised.</h1>
+      <p class="lead">FlowBoard gives your team one calm place to plan projects, move tasks across a Kanban board, assign owners, set priorities and deadlines — and actually finish things.</p>
+      <div class="hero-cta">
+        <button class="btn accent" onclick="renderAuth('register')">Start free ${ic('arrow')}</button>
+        <a class="btn ghost" href="#board-preview">See the board</a>
+      </div>
+      <div class="hero-note">
+        <span>${ic('check')} No credit card</span><span>${ic('check')} Set up in a minute</span><span>${ic('check')} Works on any device</span>
+      </div>
+    </div>
+    <div class="hero-visual rise">
+      <img src="https://images.unsplash.com/photo-1552664730-d307ca884978?auto=format&fit=crop&w=1400&q=80" alt="Team planning a project together">
+      <div class="float-card fc2"><h4>Website Launch</h4><p>Progress this week</p>
+        <div class="progress" style="margin-top:10px"><i style="width:68%"></i></div>
+        <p style="margin-top:7px;font-weight:700;color:var(--teal)">68% complete</p></div>
+      <div class="float-card fc1"><div style="display:flex;gap:10px;align-items:center">
+        <span class="avatar" style="background:#E85D26">HK</span>
+        <div><h4>Landing page design</h4><p>Moved to In Progress · due Fri</p></div></div></div>
+    </div>
+  </section>
+  <div class="marquee"><div class="marquee-track">${('<span>Kanban boards</span><span>·</span><span>Task assignment</span><span>·</span><span>Priorities &amp; deadlines</span><span>·</span><span>Comments</span><span>·</span><span>Team activity</span><span>·</span><span>Notifications</span><span>·</span>').repeat(2)}</div></div>
+  <section class="section" id="features">
+    <div class="section-head"><span class="eyebrow">Features</span>
+      <h2>Everything a small team needs. Nothing it doesn't.</h2>
+      <p>Built for students, freelancers and small teams who want Trello-style clarity without the clutter.</p></div>
+    <div class="feature-grid">
+      ${[['board','#FBE3D8','#C94A18','Kanban boards','Drag tasks from To Do to Done across four clear columns. On mobile, tap to move — no fiddly dragging.'],
+         ['users','#DDEEE7','#1F6F5B','Team collaboration','Invite members by email link or username, assign tasks to the right person and keep everyone in the loop.'],
+         ['flag','#F6EBCB','#8A5E10','Priorities & due dates','High, medium or low — with deadlines that flag themselves red when they slip.'],
+         ['msg','#E4E9F2','#33526B','Comments on every task','Discuss the work where the work lives, not in a lost chat thread.'],
+         ['bell','#F3E2DC','#8C3B2E','Smart notifications','Assignments, comments, column moves — plus deadline reminders before tasks slip.'],
+         ['chart','#E7EFE0','#4E6B3A','Dashboard & charts','Completion rate, workload by priority and recent activity — your whole workspace at a glance.']]
+        .map(([i,bg,fg,t,d])=>`<div class="feature"><div class="ficon" style="background:${bg};color:${fg}">${ic(i)}</div><h3>${t}</h3><p>${d}</p></div>`).join('')}
+    </div>
+  </section>
+  <section class="section" id="board-preview" style="padding-top:10px">
+    <div class="section-head"><span class="eyebrow">The board</span>
+      <h2>One glance tells you where everything stands.</h2>
+      <p>Priorities, owners, deadlines, subtasks, attachments and checklist progress live on every card — drag, drop, done.</p></div>
+    <div class="board-preview">
+      ${[['To Do','#8A8171',[['API integration testing','Ali · due in 4 days',20],['Fix mobile navigation','Haris · High priority',0]]],
+         ['In Progress','#E85D26',[['Landing page design','Haris · checklist 2/3',66],['SEO meta & sitemap','Sara · due in 6 days',40]]],
+         ['Review','#B7791F',[['Launch announcement','Sara · awaiting feedback',85]]],
+         ['Done','#3FA98A',[['Project setup & repo','Haris · shipped',100],['Crash reporting','Haris · shipped',100]]]]
+        .map(([col,color,cards])=>`<div class="bp-col"><h5><span class="col-dot" style="background:${color}"></span>${col}</h5>
+          ${cards.map(([t,d,pc])=>`<div class="bp-card">${t}<p>${d}</p><div class="progress"><i style="width:${pc}%"></i></div></div>`).join('')}</div>`).join('')}
+    </div>
+  </section>
+  <section class="section" id="how" style="padding-top:10px"><div class="split">
+    <img src="https://images.unsplash.com/photo-1522071820081-009f0129c71c?auto=format&fit=crop&w=1400&q=80" alt="Team collaborating around a table">
+    <div><span class="eyebrow">How it works</span>
+      <h2 class="serif" style="font-size:clamp(28px,3.6vw,40px);margin:12px 0 10px;line-height:1.15">From messy to managed in three steps</h2>
+      <div class="step"><span class="step-num">01</span><div><h4>Create a project</h4><p>Name it, describe the goal, pick a colour. Your board is ready instantly.</p></div></div>
+      <div class="step"><span class="step-num">02</span><div><h4>Add tasks &amp; people</h4><p>Break the work into tasks, assign owners, set priorities and due dates.</p></div></div>
+      <div class="step"><span class="step-num">03</span><div><h4>Move, comment, ship</h4><p>Drag cards as work progresses. Activity and notifications keep the team synced.</p></div></div>
+    </div></div>
+  </section>
+  <section class="section" id="why" style="padding-top:10px">
+    <div class="cta-band"><h2>Your next project deserves<br>a <em>calmer</em> board.</h2>
+      <p>Join with the demo account or create your own workspace in under a minute.</p>
+      <button class="btn accent" onclick="renderAuth('register')">Create free account ${ic('arrow')}</button></div>
+  </section>
+  <footer class="site"><div class="footer-in">${logoHtml}
+    <p>FlowBoard — CodeAlpha Full Stack Internship · Project Management Tool</p>
+    <p>Developed by <b>Haris Khan</b></p></div></footer>`;
+  window.scrollTo(0,0);
+}
+
+/* ================= Auth ================= */
+function renderAuth(mode){
+  const isLogin=mode==='login';
+  $('#root').innerHTML=`<div class="auth-wrap">
+    <div class="auth-side"><img src="https://images.unsplash.com/photo-1497366216548-37526070297c?auto=format&fit=crop&w=1400&q=80" alt="Modern workspace">
+      <div class="veil"></div><div class="quote"><h2>“The board is the plan.<br>The plan is the board.”</h2>
+      <p>One workspace for your projects, tasks, deadlines and team — designed to stay out of your way.</p></div></div>
+    <div class="auth-main"><div class="auth-card rise">
+      <button class="back-link" onclick="renderLanding()">← Back to home</button>
+      <div style="margin-top:22px">${logoHtml}</div>
+      <h2>${isLogin?'Welcome back':'Create your workspace'}</h2>
+      <p class="sub">${isLogin?'Sign in to pick up right where your team left off.':'Free forever for small teams. Your first board takes a minute.'}</p>
+      <div id="auth-error"></div>
+      <form id="auth-form">
+        ${isLogin?'':`<div class="field"><label>Full name</label><input name="name" required placeholder="e.g. Haris Khan" autocomplete="name"></div>
+        <div class="form-row"><div class="field"><label>Username</label><input name="username" required placeholder="your username" autocomplete="username"></div>
+        <div class="field"><label>Email</label><input name="email" type="email" required placeholder="you@email.com" autocomplete="email"></div></div>`}
+        ${isLogin?`<div class="field"><label>Username or email</label><input name="login" required placeholder="your username" autocomplete="username"></div>`:''}
+        <div class="field"><label>Password</label><input name="password" type="password" required minlength="6" placeholder="••••••••" autocomplete="${isLogin?'current-password':'new-password'}"></div>
+        <button class="btn accent" style="width:100%;justify-content:center;padding:13px" type="submit">${isLogin?'Sign in':'Create account'} ${ic('arrow')}</button>
+      </form>
+      <p class="auth-switch">${isLogin?`New to FlowBoard? <button onclick="renderAuth('register')">Create an account</button>`
+        :`Already have an account? <button onclick="renderAuth('login')">Sign in</button>`}</p>
+    </div></div></div>`;
+  $('#auth-form').onsubmit=async e=>{
+    e.preventDefault();
+    const fd=Object.fromEntries(new FormData(e.target));
+    try{
+      const data=await api(isLogin?'/api/auth/login':'/api/auth/register',{method:'POST',body:fd});
+      state.token=data.token;state.user=data.user;localStorage.setItem('fb_token',data.token);
+      toast(`Welcome${isLogin?' back':''}, ${data.user.name.split(' ')[0]}!`);
+      if(await acceptPendingInvite()){renderApp()}else enterApp();
+    }catch(err){$('#auth-error').innerHTML=`<div class="error-box">${esc(err.message)}</div>`}
+  };
+  window.scrollTo(0,0);
+}
+async function logout(){
+  try{await api('/api/auth/logout',{method:'POST'})}catch(e){}
+  state.token='';state.user=null;localStorage.removeItem('fb_token');renderLanding();
+}
+
+/* ================= App shell ================= */
+const NAV=[['dashboard','Dashboard','dash'],['projects','Projects','folder'],['board','Board','board'],['calendar','Calendar','cal'],['team','Team','users'],['settings','Settings','gear']];
+function enterApp(){state.view=state.user&&state.user.role==='admin'?'admin':'dashboard';renderApp()}
+async function refreshUnread(){
+  try{const d=await api('/api/notifications');state.unread=d.notifications.filter(n=>!n.read).length;
+    $$('.bell-dot').forEach(el=>el.classList.toggle('hidden',!state.unread));}catch(e){}
+}
+function renderApp(){
+  const u=state.user,isAdmin=u.role==='admin';
+  const nav=[...NAV,...(isAdmin?[['admin','Admin','shield']]:[])];
+  $('#root').innerHTML=`<div class="app">
+    <aside class="sidebar">${logoHtml}
+      <div class="side-label">Workspace</div>
+      ${nav.map(([v,label,icon])=>`<button class="side-item ${state.view===v?'active':''}" onclick="go('${v}')">${ic(icon)}${label}</button>`).join('')}
+      <div class="side-label">Quick actions</div>
+      <button class="side-item" onclick="openProjectModal()">${ic('plus')}New project</button>
+      <button class="side-item" onclick="openNotifications()">${ic('bell')}Notifications${state.unread?`<span class="badge">${state.unread}</span>`:''}</button>
+      <div class="side-user">${avatar(u,38)}<div class="who"><b>${esc(u.name)}</b><span>${esc(u.email)}</span></div>
+        <button class="icon-btn" title="Sign out" onclick="logout()">${ic('logout')}</button></div>
+    </aside>
+    <main class="main" id="main"><div class="empty"><p>Loading…</p></div></main>
+    <nav class="mobile-nav" style="--mn-cols:${nav.length}" aria-label="Main">
+      ${nav.map(([v,label,icon])=>`<button class="${state.view===v?'active':''}" aria-label="${label}" aria-current="${state.view===v?'page':'false'}" onclick="go('${v}')"><span class="mn-ic">${ic(icon)}</span><span class="mn-label">${label==='Dashboard'?'Home':label}</span></button>`).join('')}
+    </nav></div>`;
+  refreshUnread();
+  applyPrefs();({dashboard:viewDashboard,projects:viewProjects,board:viewBoard,calendar:viewCalendar,team:viewTeam,settings:viewSettings,admin:viewAdmin}[state.view]||viewDashboard)();
+}
+function go(view){state.view=view;renderApp()}
+function applyPrefs(){
+  const st=(state.user&&state.user.settings)||{};
+  if(st.accent)document.documentElement.style.setProperty('--accent',st.accent);
+  document.body.classList.toggle('compact',!!st.compact);
+  const theme=st.theme||localStorage.getItem('fb_theme')||'light';
+  document.documentElement.dataset.theme=theme;localStorage.setItem('fb_theme',theme);
+}
+function headHtml(title,sub,actions=''){
+  return `<div class="main-head"><div><h2>${title}</h2><p>${sub}</p></div>
+    <div class="head-actions">${actions}
+    ${themeBtn()}
+    <button class="btn ghost sm" title="Search everything" onclick="openGlobalSearch()">${ic('search')} Search <span class="kbd">Ctrl K</span></button>
+    <button class="icon-btn bell-btn" title="Notifications" onclick="openNotifications()">${ic('bell')}<span class="bell-dot ${state.unread?'':'hidden'}"></span></button>
+    </div></div>`;
+}
+const COL_COLORS={'To Do':'#8A8171','In Progress':'#E85D26','Review':'#B7791F','Done':'#1F6F5B'};
+const PRI_COLORS={High:'#E85D26',Medium:'#B7791F',Low:'#1F6F5B'};
+function donut(parts){
+  const total=parts.reduce((a,p)=>a+p.count,0)||1;let acc=0;const R=52,C=2*Math.PI*R;
+  const segs=parts.map(p=>{const frac=p.count/total;const s=`<circle cx="70" cy="70" r="${R}" fill="none" stroke="${PRI_COLORS[p.priority]}" stroke-width="17" stroke-dasharray="${frac*C} ${C}" stroke-dashoffset="${-acc*C}" transform="rotate(-90 70 70)"/>`;acc+=frac;return s}).join('');
+  return `<svg width="140" height="140" viewBox="0 0 140 140">${segs}<text x="70" y="66" text-anchor="middle" font-family="Fraunces,serif" font-size="26" font-weight="700" fill="#1A1712">${total===1&&parts.every(p=>!p.count)?0:total}</text><text x="70" y="86" text-anchor="middle" font-size="10.5" fill="#8A8171" font-weight="700">OPEN TASKS</text></svg>`;
+}
+function projectCard(p){
+  return `<div class="project-card rise" style="--pc:${esc(p.color||'#E85D26')}" onclick="openBoard('${p.id}')">
+    <span class="chip">${p.doneCount}/${p.taskCount} tasks done</span>${p.status?` <span class="chip ${p.status==='At risk'?'overdue':p.status==='Completed'?'low':'medium'}">${esc(p.status)}</span>`:''}${p.dueDate?` <span class="chip">Due ${fmtDate(p.dueDate)}</span>`:''}
+    <h3>${esc(p.name)}</h3><p>${esc(p.description||'No description yet.')}</p>
+    <div class="progress" style="margin-top:14px"><i style="width:${p.progress}%"></i></div>
+    <div class="project-meta"><span class="avatar-stack">${p.members.slice(0,4).map(m=>avatar(m,28)).join('')}</span>
+    <span>${p.progress}% complete</span></div></div>`;
+}
+function taskRow(t){
+  const overdue=t.dueDate&&t.dueDate<todayStr()&&t.column!=='Done';
+  return `<div class="list-row">${avatar(t.assignee,34)}<div class="grow"><b>${esc(t.title)}</b>
+    <p>${esc(t.projectName||'')} · ${esc(t.column)}${t.dueDate?` · due ${fmtDate(t.dueDate)}`:''}</p></div>
+    <span class="chip ${overdue?'overdue':t.priority.toLowerCase()}">${overdue?'Overdue':esc(t.priority)}</span></div>`;
+}
+
+/* ================= Dashboard ================= */
+async function viewDashboard(){
+  const d=await api('/api/dashboard');const s=d.stats;
+  const maxCol=Math.max(1,...d.byColumn.map(c=>c.count));
+  $('#main').innerHTML=`
+  ${headHtml(`Good to see you, ${esc(state.user.name.split(' ')[0])}.`,'Here is what is happening across your projects today.',
+    `<button class="btn accent" onclick="openProjectModal()">${ic('plus')} New project</button>`)}
+  <div class="stat-grid">
+    ${[['folder','#FBE3D8','#C94A18','Active projects',s.projects,`${s.totalTasks} tasks in total`],
+       ['check','#DDEEE7','#1F6F5B','Completion',s.completion+'%',`${s.doneTasks} of ${s.totalTasks} tasks done`],
+       ['zap','#F6EBCB','#8A5E10','In progress',s.inProgress,`${s.myOpen} open tasks assigned to you`],
+       ['clock','#F8DCD8','#C0392B','Overdue',s.overdue,s.overdue?'Needs attention today':'All deadlines on track']]
+      .map(([i,bg,fg,l,v,sub])=>`<div class="stat rise"><div class="s-top"><span class="s-label">${l}</span>
+        <span class="s-icon" style="background:${bg};color:${fg}">${ic(i)}</span></div>
+        <div class="s-value">${v}</div><div class="s-sub">${sub}</div></div>`).join('')}
+  </div>
+  <div class="panel-grid">
+    <div class="panel"><h3>Tasks by status</h3><p class="p-sub">Where work is sitting right now, across all your projects.</p>
+      ${d.byColumn.map(c=>`<div class="bar-row"><span>${c.column}</span>
+        <div class="bar-track"><div class="bar-fill" style="width:${c.count/maxCol*100}%;background:${COL_COLORS[c.column]}"></div></div>
+        <span>${c.count}</span></div>`).join('')}
+      <h3 style="margin-top:26px">Your projects</h3><p class="p-sub">Tap a project to open its board.</p>
+      ${d.projects.length?d.projects.map(p=>`<div class="list-row" style="cursor:pointer" onclick="openBoard('${p.id}')">
+        <span style="width:12px;height:12px;border-radius:4px;background:${esc(p.color||'#E85D26')};margin-top:4px;flex:none"></span>
+        <div class="grow"><b>${esc(p.name)}</b><div class="progress" style="margin-top:8px;max-width:340px"><i style="width:${p.progress}%"></i></div></div>
+        <b class="serif" style="font-size:17px">${p.progress}%</b></div>`).join('')
+        :'<p style="color:var(--ink2);font-size:14px">No projects yet — create your first one.</p>'}
+    </div>
+    <div>
+      <div class="panel" style="margin-bottom:16px"><h3>Open work by priority</h3><p class="p-sub">What needs attention first.</p>
+        <div class="donut-wrap">${donut(d.byPriority)}
+          <div class="legend">${d.byPriority.map(p=>`<div><i style="background:${PRI_COLORS[p.priority]}"></i>${p.priority} · <b>${p.count}</b></div>`).join('')}</div></div></div>
+      <div class="panel"><h3>Recent activity</h3><p class="p-sub">Latest moves from your team.</p>
+        ${d.activity.length?d.activity.slice(0,6).map(a=>`<div class="list-row">${avatar(a.user,32)}
+          <div class="grow"><p style="font-size:13.5px;color:var(--ink)">${esc(a.text)}</p>
+          <p>${esc(a.projectName||'')} · ${timeAgo(a.createdAt)}</p></div></div>`).join('')
+          :'<p style="color:var(--ink2);font-size:14px">Nothing yet.</p>'}</div>
+    </div>
+  </div>
+  <div class="panel-grid">
+    <div class="panel"><h3>Due in the next 7 days</h3><p class="p-sub">Deadlines coming up across your projects.</p>
+      ${d.dueSoon&&d.dueSoon.length?d.dueSoon.map(taskRow).join(''):'<p style="color:var(--ink2);font-size:14px">No deadlines this week. Enjoy the calm.</p>'}</div>
+    <div class="panel"><h3>Team activity this week</h3><p class="p-sub">Board events per day, last 7 days.</p>
+      <div class="week-chart">${(d.weekActivity||[]).map(w=>{const mx=Math.max(1,...d.weekActivity.map(x=>x.count));
+        return `<div class="week-col"><b>${w.count||''}</b><div class="week-bar" style="height:${Math.max(6,w.count/mx*78)}px"></div><span>${w.day}</span></div>`}).join('')}</div></div>
+  </div>
+  <div class="panel"><h3>Assigned to you</h3><p class="p-sub">Your open tasks, soonest deadline first.</p>
+    ${d.myTasks.length?d.myTasks.map(taskRow).join(''):'<p style="color:var(--ink2);font-size:14px">All clear — nothing assigned to you right now.</p>'}
+  </div>
+  <p style="text-align:center;color:var(--ink3);font-size:12.5px;margin-top:34px">FlowBoard · Developed by <b style="color:var(--ink2)">Haris Khan</b></p>`;
+}
+
+/* ================= Projects ================= */
+async function viewProjects(){
+  const d=await api('/api/projects');
+  const q=state.projectSearch.toLowerCase();
+  const list=d.projects.filter(p=>!q||p.name.toLowerCase().includes(q)||(p.description||'').toLowerCase().includes(q));
+  $('#main').innerHTML=`
+  ${headHtml('Projects','Every workspace you are part of. Open one to see its board.',
+    `<label class="search-box">${ic('search')}<input placeholder="Search projects…" value="${esc(state.projectSearch)}" oninput="state.projectSearch=this.value;viewProjectsKeepFocus(this)"></label>
+     <button class="btn accent" onclick="openProjectModal()">${ic('plus')} New project</button>`)}
+  ${list.length?`<div class="project-grid">${list.map(projectCard).join('')}</div>`
+    :`<div class="panel empty"><h3>${q?'No matches':'No projects yet'}</h3>
+       <p>${q?'Try a different search term.':'Create your first project and invite your team to the board.'}</p>
+       <button class="btn accent" onclick="openProjectModal()">${ic('plus')} Create project</button></div>`}`;
+}
+function viewProjectsKeepFocus(input){
+  const pos=input.selectionStart;
+  viewProjects().then(()=>{const el=$('.search-box input');if(el){el.focus();el.setSelectionRange(pos,pos)}});
+}
+
+/* ================= Board ================= */
+async function openBoard(projectId){state.projectId=projectId;state.view='board';renderApp()}
+async function viewBoard(){
+  if(!state.projectId){
+    const d=await api('/api/projects');
+    if(d.projects.length){state.projectId=d.projects[0].id}
+    else{$('#main').innerHTML=headHtml('Board','')+`<div class="panel empty"><h3>No project selected</h3>
+      <p>Create a project first — its Kanban board will appear here.</p>
+      <button class="btn accent" onclick="openProjectModal()">${ic('plus')} Create project</button></div>`;return}
+  }
+  const d=await api('/api/projects/'+state.projectId);
+  state.board=d;
+  const p=d.project,f=state.filters;
+  const labels=[...new Set(d.tasks.flatMap(t=>t.labels||[]))].sort();
+  let tasks=d.tasks.filter(t=>{
+    const q=f.q.toLowerCase();
+    const dueOk=!f.due||(f.due==='overdue'&&t.dueDate&&t.dueDate<todayStr()&&t.column!=='Done')||
+      (f.due==='today'&&t.dueDate===todayStr())||
+      (f.due==='week'&&t.dueDate&&t.dueDate>=todayStr()&&t.dueDate<=new Date(Date.now()+7*864e5).toISOString().slice(0,10)&&t.column!=='Done')||
+      (f.due==='none'&&!t.dueDate);
+    return (!q||t.title.toLowerCase().includes(q)||(t.description||'').toLowerCase().includes(q)||(t.labels||[]).join(' ').toLowerCase().includes(q)||(t.assignee&&t.assignee.name.toLowerCase().includes(q)))&&
+    (!f.priority||t.priority===f.priority)&&(!f.assignee||t.assigneeId===f.assignee)&&
+    (!f.label||(t.labels||[]).includes(f.label))&&dueOk});
+  if(f.sort==='due')tasks=[...tasks].sort((a,b)=>String(a.dueDate||'9999').localeCompare(String(b.dueDate||'9999')));
+  if(f.sort==='priority'){const w={High:0,Medium:1,Low:2};tasks=[...tasks].sort((a,b)=>w[a.priority]-w[b.priority])}
+  if(f.sort==='title')tasks=[...tasks].sort((a,b)=>a.title.localeCompare(b.title));
+  $('#main').innerHTML=`
+  ${headHtml(esc(p.name),esc(p.description||''),
+    `<button class="btn ghost" onclick="openProjectEditModal()">${ic('edit')} Edit project</button>
+     <button class="btn ghost" onclick="openMemberModal()">${ic('userPlus')} Add member</button>
+     <button class="btn accent" onclick="openTaskModal(null,'To Do')">${ic('plus')} New task</button>`)}
+  <div class="board-tools">
+    <label class="search-box">${ic('search')}<input placeholder="Search tasks…" value="${esc(f.q)}" oninput="state.filters.q=this.value;viewBoardKeepFocus(this)"></label>
+    <select onchange="state.filters.priority=this.value;viewBoard()">
+      <option value="">All priorities</option>${['High','Medium','Low'].map(x=>`<option ${f.priority===x?'selected':''}>${x}</option>`).join('')}</select>
+    <select onchange="state.filters.assignee=this.value;viewBoard()">
+      <option value="">Everyone</option>${p.members.map(m=>`<option value="${m.id}" ${f.assignee===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select>
+    <select onchange="state.filters.label=this.value;viewBoard()">
+      <option value="">All labels</option>${labels.map(l=>`<option ${f.label===l?'selected':''}>${esc(l)}</option>`).join('')}</select>
+    <select onchange="state.filters.due=this.value;viewBoard()">
+      <option value="">Any due date</option>
+      ${[['overdue','Overdue'],['today','Due today'],['week','Due this week'],['none','No due date']].map(([v,l])=>`<option value="${v}" ${f.due===v?'selected':''}>${l}</option>`).join('')}</select>
+    <select onchange="state.filters.sort=this.value;viewBoard()">
+      ${[['manual','Sort: board order'],['due','Sort: due date'],['priority','Sort: priority'],['title','Sort: title']].map(([v,l])=>`<option value="${v}" ${f.sort===v?'selected':''}>${l}</option>`).join('')}</select>
+    ${(f.q||f.priority||f.assignee||f.label||f.due)?`<button class="btn ghost sm" onclick="state.filters={q:'',priority:'',assignee:'',label:'',due:'',sort:'manual'};viewBoard()">Clear filters</button>`:''}
+    <span style="font-size:13px;color:var(--ink2);font-weight:700">${tasks.length} of ${d.tasks.length} tasks</span>
+    <span class="avatar-stack" title="Project members">${p.members.map(m=>avatar(m,30)).join('')}</span>
+    <span style="font-size:13px;color:var(--ink2);font-weight:600">${p.doneCount}/${p.taskCount} done · ${p.progress}%</span>
+    ${p.ownerId===state.user.id||state.user.role==='admin'?`<button class="btn danger sm" style="margin-left:auto" onclick="deleteProject()">${ic('trash')} Delete project</button>`:''}
+  </div>
+  <div class="board">
+    ${d.columns.map(col=>{const colTasks=tasks.filter(t=>t.column===col);return `
+    <div class="column" data-col="${col}" ondragover="event.preventDefault();this.classList.add('drag-over')"
+         ondragleave="this.classList.remove('drag-over')" ondrop="dropTask(event,'${col}')">
+      <div class="col-head"><span class="col-dot" style="background:${COL_COLORS[col]}"></span><h4>${col}</h4>
+        <span class="col-count">${colTasks.length}</span></div>
+      ${colTasks.map(t=>taskCard(t,d.columns)).join('')}
+      <button class="add-task-btn" onclick="openTaskModal(null,'${col}')">${ic('plus')} Add task</button>
+    </div>`}).join('')}
+  </div>
+  <div class="panel" style="margin-top:6px"><h3>Project activity history</h3><p class="p-sub">Full history of this project — search or filter by type.</p>
+    <div class="activity-tools">
+      <label class="search-box" style="flex:1">${ic('search')}<input placeholder="Search activity…" value="${esc(state.activityQ)}" oninput="state.activityQ=this.value;viewBoardKeepActivityFocus(this)"></label>
+      <select onchange="state.activityType=this.value;viewBoard()">
+        <option value="">All activity</option>
+        ${[['task','Tasks'],['member','Members'],['general','General']].map(([v,l])=>`<option value="${v}" ${state.activityType===v?'selected':''}>${l}</option>`).join('')}
+      </select>
+    </div>
+    <div class="timeline">${(()=>{
+      const aq=state.activityQ.toLowerCase();
+      const list=d.activity.filter(a=>(!state.activityType||(a.type||'general')===state.activityType)&&(!aq||a.text.toLowerCase().includes(aq)));
+      const shown=state.activityShowAll?list:list.slice(0,10);
+      return list.length?shown.map(a=>`<div class="list-row">${avatar(a.user,32)}
+        <div class="grow"><p style="font-size:13.5px;color:var(--ink)">${esc(a.text)}</p>
+        <p>${a.user?esc(a.user.name)+' · ':''}${new Date(a.createdAt).toLocaleString('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})} · ${timeAgo(a.createdAt)}</p></div>
+        <span class="chip">${esc(a.type||'general')}</span></div>`).join('')+
+        (list.length>10?`<button class="btn ghost sm" style="margin-top:12px" onclick="state.activityShowAll=!state.activityShowAll;viewBoard()">${state.activityShowAll?'Show less':'Show all '+list.length+' events'}</button>`:'')
+        :'<p style="color:var(--ink2);font-size:14px">No activity matches.</p>';
+    })()}</div></div>`;
+  initTouchDrag();
+}
+function viewBoardKeepActivityFocus(input){
+  const pos=input.selectionStart;
+  viewBoard().then(()=>{const el=$('.activity-tools .search-box input');if(el){el.focus();el.setSelectionRange(pos,pos)}});
+}
+function viewBoardKeepFocus(input){
+  const pos=input.selectionStart;
+  viewBoard().then(()=>{const el=$('.board-tools .search-box input');if(el){el.focus();el.setSelectionRange(pos,pos)}});
+}
+function taskCard(t,columns){
+  const idx=columns.indexOf(t.column);
+  const overdue=t.dueDate&&t.dueDate<todayStr()&&t.column!=='Done';
+  const cl=t.checklist||[],clDone=cl.filter(c=>c.done).length;
+  const subs=t.subtasks||[],subsDone=subs.filter(x=>x.done).length;
+  const atts=t.attachments||[];
+  return `<article class="task-card" style="--pri:${PRI_COLORS[t.priority]}" draggable="true" onclick="if(!suppressCardClick)openTaskModal('${t.id}')"
+    ondragstart="event.dataTransfer.setData('text/plain','${t.id}');this.classList.add('dragging')"
+    ondragend="this.classList.remove('dragging')">
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+      <span class="drag-handle" data-drag-handle="${t.id}" title="Drag to move (touch friendly)" onclick="event.stopPropagation()">⠿</span>
+      <span class="chip ${t.priority.toLowerCase()}">${ic('flag')} ${esc(t.priority)}</span>
+      ${(t.labels||[]).map(l=>`<span class="label-chip">${esc(l)}</span>`).join('')}
+    </div>
+    <h5>${esc(t.title)}</h5>
+    ${t.description?`<p>${esc(t.description)}</p>`:''}
+    ${cl.length?`<div class="check-progress">${ic('check')} Checklist ${clDone}/${cl.length}<div class="progress"><i style="width:${clDone/cl.length*100}%"></i></div></div>`:''}
+    ${subs.length?`<div class="check-progress">${ic('list')} Subtasks ${subsDone}/${subs.length}<div class="progress"><i style="width:${subsDone/subs.length*100}%"></i></div></div>`:''}
+    <div class="task-foot">
+      <span class="assignee-tag">${avatar(t.assignee,26)}${esc(t.assignee?t.assignee.name.split(' ')[0]:'Unassigned')}</span>
+      ${atts.length?`<span style="display:inline-flex;gap:4px;align-items:center" title="${atts.length} attachment(s)">${ic('paperclip')} ${atts.length}</span>`:''}
+      ${t.dueDate?`<span class="${overdue?'chip overdue':''}" style="display:inline-flex;gap:4px;align-items:center">${ic('cal')} ${fmtDate(t.dueDate)}</span>`:''}
+      ${t.comments&&t.comments.length?`<span style="display:inline-flex;gap:4px;align-items:center">${ic('msg')} ${t.comments.length}</span>`:''}
+      <span class="spacer"></span>
+      <span class="move-btns">
+        ${idx>0?`<button title="Move to ${columns[idx-1]}" onclick="event.stopPropagation();moveTask('${t.id}','${columns[idx-1]}')">‹</button>`:''}
+        ${idx<columns.length-1?`<button title="Move to ${columns[idx+1]}" onclick="event.stopPropagation();moveTask('${t.id}','${columns[idx+1]}')">›</button>`:''}
+      </span>
+    </div></article>`;
+}
+let suppressCardClick=false;
+function initTouchDrag(){
+  $$('[data-drag-handle]').forEach(handle=>{
+    handle.addEventListener('touchstart',e=>{
+      const card=handle.closest('.task-card');if(!card)return;
+      const taskId=handle.dataset.dragHandle;
+      const touch=e.touches[0],rect=card.getBoundingClientRect();
+      const clone=card.cloneNode(true);clone.classList.add('touch-clone');
+      clone.style.width=rect.width+'px';clone.style.left=rect.left+'px';clone.style.top=rect.top+'px';
+      document.body.appendChild(clone);card.classList.add('touch-dragging');
+      const offX=touch.clientX-rect.left,offY=touch.clientY-rect.top;
+      let targetCol=null;
+      const move=ev=>{
+        ev.preventDefault();const t=ev.touches[0];
+        clone.style.left=(t.clientX-offX)+'px';clone.style.top=(t.clientY-offY)+'px';
+        clone.style.display='none';
+        const el=document.elementFromPoint(t.clientX,t.clientY);
+        clone.style.display='';
+        const col=el&&el.closest?el.closest('.column'):null;
+        $$('.column').forEach(c=>c.classList.toggle('drag-over',c===col));
+        targetCol=col?col.dataset.col:null;
+      };
+      const end=()=>{
+        document.removeEventListener('touchmove',move);document.removeEventListener('touchend',end);
+        clone.remove();card.classList.remove('touch-dragging');
+        $$('.column').forEach(c=>c.classList.remove('drag-over'));
+        suppressCardClick=true;setTimeout(()=>suppressCardClick=false,350);
+        const t=state.board&&state.board.tasks.find(x=>x.id===taskId);
+        if(targetCol&&t&&t.column!==targetCol)moveTask(taskId,targetCol);
+      };
+      document.addEventListener('touchmove',move,{passive:false});
+      document.addEventListener('touchend',end);
+    },{passive:true});
+  });
+}
+async function moveTask(taskId,column){
+  try{await api('/api/tasks/'+taskId,{method:'PATCH',body:{column}});toast(`Moved to ${column}`);viewBoard()}
+  catch(e){toast(e.message)}
+}
+function dropTask(e,column){
+  e.preventDefault();e.currentTarget.classList.remove('drag-over');
+  const taskId=e.dataTransfer.getData('text/plain');
+  const t=state.board&&state.board.tasks.find(x=>x.id===taskId);
+  if(taskId&&t&&t.column!==column)moveTask(taskId,column);
+}
+async function deleteProject(){
+  if(!confirm('Delete this project and all its tasks? This cannot be undone.'))return;
+  try{await api('/api/projects/'+state.projectId,{method:'DELETE'});state.projectId=null;toast('Project deleted');go('projects')}
+  catch(e){toast(e.message)}
+}
+
+/* ================= Team ================= */
+async function viewTeam(){
+  const [usersD,projectsD]=await Promise.all([api('/api/users'),api('/api/projects')]);
+  const memberIds=new Set();projectsD.projects.forEach(p=>p.members.forEach(m=>memberIds.add(m.id)));
+  const people=usersD.users.filter(u=>memberIds.has(u.id)||u.id===state.user.id);
+  $('#main').innerHTML=`
+  ${headHtml('Team','People across your projects. Add members from any project board.',
+    `<button class="btn accent" onclick="go('projects')">${ic('folder')} Open projects</button>`)}
+  <div class="team-grid">${people.map(u=>{
+    const ps=projectsD.projects.filter(p=>p.memberIds.includes(u.id));
+    return `<div class="member-card rise">${avatar(u,58)}<h4>${esc(u.name)}${u.id===state.user.id?' (you)':''}</h4>
+      <p>@${esc(u.username)} · ${esc(u.email)}</p>
+      ${u.role==='admin'?'<span class="chip high" style="margin-top:9px">Admin</span>':''}
+      <div class="member-stats"><span><b>${ps.length}</b>Projects</span>
+      <span><b>${ps.reduce((a,p)=>a+p.taskCount,0)}</b>Team tasks</span></div>
+      <p style="margin-top:14px">${ps.map(p=>esc(p.name)).join(' · ')||'No projects yet'}</p></div>`}).join('')}
+  </div>`;
+}
+
+/* ================= Admin ================= */
+async function viewAdmin(){
+  let d;
+  try{d=await api('/api/admin/overview')}
+  catch(e){$('#main').innerHTML=headHtml('Admin','')+`<div class="panel empty"><h3>Admin only</h3><p>${esc(e.message)}</p></div>`;return}
+  const s=d.stats,maxCol=Math.max(1,...d.byColumn.map(c=>c.count));
+  $('#main').innerHTML=`
+  ${headHtml('Admin dashboard','Workspace overview for the owner. Storage: <b>'+esc(d.storage)+'</b>.',
+    `<button class="btn ghost" onclick="go('dashboard')">${ic('dash')} My workspace</button>`)}
+  <div class="stat-grid">
+    ${[['users','#FBE3D8','#C94A18','Registered users',s.users,'Accounts on FlowBoard'],
+       ['folder','#DDEEE7','#1F6F5B','Projects',s.projects,'Across all teams'],
+       ['check','#F6EBCB','#8A5E10','Tasks',s.tasks,`${s.doneTasks} completed`],
+       ['clock','#F8DCD8','#C0392B','Overdue tasks',s.overdue,`${s.comments} comments posted`]]
+      .map(([i,bg,fg,l,v,sub])=>`<div class="stat rise"><div class="s-top"><span class="s-label">${l}</span>
+        <span class="s-icon" style="background:${bg};color:${fg}">${ic(i)}</span></div>
+        <div class="s-value">${v}</div><div class="s-sub">${sub}</div></div>`).join('')}
+  </div>
+  <div class="panel-grid">
+    <div class="panel"><h3>All users</h3><p class="p-sub">Every registered account.</p>
+      <div class="table-wrap"><table><tr><th>User</th><th>Role</th><th>Projects</th><th>Tasks</th><th></th></tr>
+      ${d.users.map(u=>`<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(u,30)}
+        <div><b>${esc(u.name)}</b><div style="color:var(--ink2);font-size:12px">${esc(u.email)}</div></div></div></td>
+        <td><span class="chip ${u.role==='admin'?'high':''}">${esc(u.role)}</span></td>
+        <td>${u.projectCount}</td><td>${u.taskCount}</td>
+        <td>${u.role!=='admin'?`<button class="btn danger sm" onclick="adminDeleteUser('${u.id}','${esc(u.name)}')">Remove</button>`:''}</td></tr>`).join('')}
+      </table></div></div>
+    <div class="panel"><h3>Tasks by status</h3><p class="p-sub">Whole-workspace workload.</p>
+      ${d.byColumn.map(c=>`<div class="bar-row"><span>${c.column}</span>
+        <div class="bar-track"><div class="bar-fill" style="width:${c.count/maxCol*100}%;background:${COL_COLORS[c.column]}"></div></div>
+        <span>${c.count}</span></div>`).join('')}
+      <h3 style="margin-top:24px">Recent activity</h3><p class="p-sub">Latest events everywhere.</p>
+      ${d.activity.slice(0,5).map(a=>`<div class="list-row">${avatar(a.user,30)}
+        <div class="grow"><p style="font-size:13px;color:var(--ink)">${esc(a.text)}</p><p>${timeAgo(a.createdAt)}</p></div></div>`).join('')}
+    </div>
+  </div>
+  <div class="panel"><h3>All projects</h3><p class="p-sub">Open any board, or remove a project.</p>
+    <div class="table-wrap"><table><tr><th>Project</th><th>Owner</th><th>Members</th><th>Progress</th><th></th></tr>
+    ${d.projects.map(p=>`<tr><td><b>${esc(p.name)}</b><div style="color:var(--ink2);font-size:12px">${esc(p.description||'')}</div></td>
+      <td>${esc(p.owner?p.owner.name:'—')}</td><td>${p.members.length}</td>
+      <td style="min-width:130px"><div class="progress"><i style="width:${p.progress}%"></i></div>
+        <span style="font-size:12px;color:var(--ink2)">${p.doneCount}/${p.taskCount} · ${p.progress}%</span></td>
+      <td style="white-space:nowrap"><button class="btn ghost sm" onclick="openBoard('${p.id}')">Open board</button>
+      <button class="btn danger sm" onclick="adminDeleteProject('${p.id}','${esc(p.name)}')">Delete</button></td></tr>`).join('')}
+    </table></div></div>
+  <p style="text-align:center;color:var(--ink3);font-size:12.5px;margin-top:34px">FlowBoard Admin · Developed by <b style="color:var(--ink2)">Haris Khan</b></p>`;
+}
+async function adminDeleteUser(id,name){
+  if(!confirm(`Remove user "${name}"? They will lose access to their projects.`))return;
+  try{await api('/api/admin/users/'+id,{method:'DELETE'});toast('User removed');viewAdmin()}catch(e){toast(e.message)}
+}
+async function adminDeleteProject(id,name){
+  if(!confirm(`Delete project "${name}" and all its tasks?`))return;
+  try{await api('/api/admin/projects/'+id,{method:'DELETE'});toast('Project deleted');viewAdmin()}catch(e){toast(e.message)}
+}
+
+/* ================= Modals ================= */
+function openModal(html,wide){
+  closeModal();
+  const o=document.createElement('div');o.className='overlay';o.id='overlay';
+  o.innerHTML=`<div class="modal ${wide?'wide':''}">${html}</div>`;
+  o.onclick=e=>{if(e.target===o)closeModal()};
+  document.body.appendChild(o);
+}
+function closeModal(){const o=$('#overlay');if(o)o.remove()}
+const modalHead=(t,sub='')=>`<div class="modal-head"><div><h3>${t}</h3>${sub?`<p>${sub}</p>`:''}</div>
+  <button class="icon-btn" onclick="closeModal()">${ic('x')}</button></div>`;
+
+const PROJECT_COLORS=['#E85D26','#1F6F5B','#B7791F','#33526B','#8C3B2E','#4E6B3A'];
+let pickedColor=PROJECT_COLORS[0];
+function openProjectModal(){
+  pickedColor=PROJECT_COLORS[0];
+  openModal(`${modalHead('New project','Give it a clear name — you can invite the team next.')}
+  <form id="project-form">
+    <div class="field"><label>Project name</label><input name="name" required placeholder="e.g. Website Launch" autofocus></div>
+    <div class="field"><label>Description</label><textarea name="description" placeholder="What is this project about? What does done look like?"></textarea></div>
+    <div class="form-row"><div class="field"><label>Deadline</label><input name="dueDate" type="date"></div>
+    <div class="field"><label>Status</label><select name="status"><option>Active</option><option>At risk</option><option>On hold</option><option>Completed</option></select></div></div>
+    <div class="field"><label>Colour</label><div class="color-row">
+      ${PROJECT_COLORS.map((c,i)=>`<button type="button" class="color-dot ${i===0?'sel':''}" style="background:${c}" onclick="pickedColor='${c}';$$('.color-dot').forEach(x=>x.classList.remove('sel'));this.classList.add('sel')"></button>`).join('')}
+    </div></div>
+    <div class="modal-actions"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button>
+    <button class="btn accent" type="submit">Create project</button></div>
+  </form>`);
+  $('#project-form').onsubmit=async e=>{
+    e.preventDefault();const fd=Object.fromEntries(new FormData(e.target));
+    try{const d=await api('/api/projects',{method:'POST',body:{...fd,color:pickedColor}});
+      closeModal();toast('Project created');openBoard(d.project.id)}
+    catch(err){toast(err.message)}
+  };
+}
+async function openMemberModal(){
+  const p=state.board.project;
+  let invites=[];
+  try{invites=(await api(`/api/projects/${p.id}/invites`)).invites}catch(e){}
+  const pending=invites.filter(x=>x.status==='pending');
+  openModal(`${modalHead('Members & invites','Add an existing user, or generate an email invite link for someone new.')}
+  <div style="margin-bottom:16px">${p.members.map(m=>`<div class="list-row">${avatar(m,34)}
+    <div class="grow"><b>${esc(m.name)}</b><p>@${esc(m.username)} · ${esc(m.email)}</p></div>
+    ${m.id===p.ownerId?'<span class="chip high">Owner</span>':`<button class="btn danger sm" onclick="removeMember('${m.id}')">Remove</button>`}</div>`).join('')}</div>
+  <form id="member-form"><div class="field"><label>Add existing user (username or email)</label>
+    <input name="usernameOrEmail" required placeholder="e.g. ali or ali@example.com"></div>
+    <div class="modal-actions" style="margin-top:0"><button class="btn accent" type="submit">${ic('userPlus')} Add member</button></div></form>
+  <div style="border-top:1px solid var(--line);margin-top:22px;padding-top:20px">
+    <h3 class="serif" style="font-size:19px">Invite by email</h3>
+    <p style="font-size:13px;color:var(--ink2);margin:5px 0 14px;line-height:1.6">Generate a secure invite link (valid 7 days). Send it by email or WhatsApp — when they sign in or create an account, they join this project automatically. If they already have a FlowBoard account, they also get a notification.</p>
+    <form id="invite-form"><div class="field"><label>Email address</label>
+      <input name="email" type="email" required placeholder="teammate@example.com"></div>
+      <button class="btn" type="submit">${ic('link')} Generate invite link</button></form>
+    <div id="invite-result"></div>
+    ${pending.length?`<h4 style="font-size:13px;margin:20px 0 10px;text-transform:uppercase;letter-spacing:.08em;color:var(--ink3)">Pending invites</h4>
+      ${pending.map(x=>`<div class="list-row"><span class="ic" style="color:var(--accent)">${ic('link')}</span>
+        <div class="grow"><b>${esc(x.email)}</b><p>Expires ${new Date(x.expiresAt).toLocaleDateString('en-GB',{day:'numeric',month:'short'})}</p></div>
+        <button class="btn ghost sm" onclick="copyInvite('${x.code}')">Copy link</button>
+        <button class="btn danger sm" onclick="revokeInvite('${x.id}')">Revoke</button></div>`).join('')}`:''}
+  </div>
+  <div class="modal-actions"><button type="button" class="btn ghost" onclick="closeModal()">Done</button></div>`,true);
+  $('#member-form').onsubmit=async e=>{
+    e.preventDefault();const fd=Object.fromEntries(new FormData(e.target));
+    try{await api(`/api/projects/${p.id}/members`,{method:'POST',body:fd});
+      toast('Member added');closeModal();viewBoard()}
+    catch(err){toast(err.message)}
+  };
+  $('#invite-form').onsubmit=async e=>{
+    e.preventDefault();const fd=Object.fromEntries(new FormData(e.target));
+    try{
+      const d=await api(`/api/projects/${p.id}/invites`,{method:'POST',body:fd});
+      const link=location.origin+'/?invite='+d.invite.code;
+      const mail=`mailto:${encodeURIComponent(fd.email)}?subject=${encodeURIComponent('Join my FlowBoard project: '+p.name)}&body=${encodeURIComponent('Hi! Join my project "'+p.name+'" on FlowBoard:\n\n'+link+'\n\nThe link is valid for 7 days. Sign in or create a free account and you will join automatically.')}`;
+      $('#invite-result').innerHTML=`<div class="invite-link-box"><input id="invite-link" readonly value="${esc(link)}">
+        <button class="btn accent sm" onclick="copyInvite('${d.invite.code}')">${ic('link')} Copy</button>
+        <a class="btn ghost sm" href="${mail}">Send by email</a></div>
+        <p style="font-size:12.5px;color:var(--teal);font-weight:700;margin-top:9px">Invite created for ${esc(fd.email)} — copy the link or open your email app to send it.</p>`;
+      toast('Invite link created');
+    }catch(err){toast(err.message)}
+  };
+}
+async function copyInvite(code){
+  const link=location.origin+'/?invite='+code;
+  try{await navigator.clipboard.writeText(link);toast('Invite link copied')}
+  catch(e){const el=$('#invite-link');if(el){el.select();document.execCommand('copy');toast('Invite link copied')}else toast(link)}
+}
+async function revokeInvite(id){
+  if(!confirm('Revoke this invite link?'))return;
+  try{await api(`/api/projects/${state.projectId}/invites/${id}`,{method:'DELETE'});toast('Invite revoked');openMemberModal()}
+  catch(e){toast(e.message)}
+}
+let modalSubtasks=[],modalAttachments=[];
+function openTaskModal(taskId,column){
+  const board=state.board;if(!board)return;
+  const t=taskId?board.tasks.find(x=>x.id===taskId):null;
+  const p=board.project;
+  modalSubtasks=t?JSON.parse(JSON.stringify(t.subtasks||[])):[];
+  modalAttachments=t?JSON.parse(JSON.stringify(t.attachments||[])):[];
+  openModal(`${modalHead(t?'Task details':'New task',esc(p.name))}
+  <form id="task-form">
+    <div class="field"><label>Title</label><input name="title" required value="${esc(t?t.title:'')}" placeholder="What needs to be done?" autofocus></div>
+    <div class="field"><label>Description</label><textarea name="description" placeholder="Details, links, acceptance criteria…">${esc(t?t.description:'')}</textarea></div>
+    <div class="form-row">
+      <div class="field"><label>Status</label><select name="column">
+        ${board.columns.map(c=>`<option ${((t?t.column:column)===c)?'selected':''}>${c}</option>`).join('')}</select></div>
+      <div class="field"><label>Assignee</label><select name="assigneeId">
+        ${p.members.map(m=>`<option value="${m.id}" ${t&&t.assigneeId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div>
+    </div>
+    <div class="form-row">
+      <div class="field"><label>Priority</label><select name="priority">
+        ${['High','Medium','Low'].map(x=>`<option ${(t?t.priority:'Medium')===x?'selected':''}>${x}</option>`).join('')}</select></div>
+      <div class="field"><label>Due date</label><input name="dueDate" type="date" value="${esc(t?t.dueDate||'':'')}"></div>
+    </div>
+    <div class="field"><label>Checklist (one step per line, prefix [x] when done)</label>
+      <textarea name="checklist" placeholder="[x] Plan the work&#10;Build / draft&#10;Review & ship">${esc(t?(t.checklist||[]).map(c=>(c.done?'[x] ':'')+c.text).join('\n'):'')}</textarea></div>
+    <div class="field"><label>Labels (comma separated)</label>
+      <input name="labels" value="${esc(t?(t.labels||[]).join(', '):'')}" placeholder="Design, Bug, Frontend"></div>
+    <div class="field"><label>Subtasks</label><div id="subtask-list"></div>
+      <div class="inline-add"><input id="subtask-input" placeholder="Add a subtask and press Add…" autocomplete="off">
+      <button type="button" class="btn ghost sm" onclick="addModalSubtask()">${ic('plus')} Add subtask</button></div></div>
+    <div class="field"><label>Attachments (max 8 files, about 3 MB each)</label><div id="attach-list"></div>
+      <input type="file" id="attach-input" multiple style="margin-top:8px">
+      <p style="font-size:12px;color:var(--ink3);margin-top:7px">Files are stored with the task in the database and can be downloaded by project members.</p></div>
+    <div class="modal-actions">
+      ${t?`<button type="button" class="btn danger" style="margin-right:auto" onclick="deleteTask('${t.id}')">${ic('trash')} Delete task</button>`:''}
+      <button type="button" class="btn ghost" onclick="closeModal()">Cancel</button>
+      <button class="btn accent" type="submit">${t?'Save changes':'Create task'}</button>
+    </div>
+  </form>
+  ${t?`<div style="margin-top:26px;border-top:1px solid var(--line);padding-top:20px">
+    <h3 class="serif" style="font-size:19px">Comments (${t.comments.length})</h3>
+    <div id="comments">${t.comments.map(c=>commentHtml(c)).join('')||'<p style="color:var(--ink2);font-size:13.5px;padding:10px 0">No comments yet — start the discussion.</p>'}</div>
+    <form class="comment-form" id="comment-form">${avatar(state.user,34)}
+      <input name="text" required placeholder="Write a comment…" autocomplete="off">
+      <button class="btn accent sm" type="submit">Post</button></form></div>`:''}`,true);
+  renderModalSubtasks();renderModalAttachments();
+  $('#attach-input').onchange=e=>addModalAttachments(e.target.files);
+  $('#subtask-input').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();addModalSubtask()}};
+  $('#task-form').onsubmit=async e=>{
+    e.preventDefault();const fd=Object.fromEntries(new FormData(e.target));
+    fd.labels=fd.labels.split(',').map(s=>s.trim()).filter(Boolean);
+    fd.checklist=String(fd.checklist||'').split('\n').map(line=>{const done=/^\[x\]\s*/i.test(line.trim());
+      return {text:line.trim().replace(/^\[x\]\s*/i,'').replace(/^\[ \]\s*/,''),done}}).filter(c=>c.text);
+    fd.subtasks=modalSubtasks;fd.attachments=modalAttachments;
+    try{
+      if(t)await api('/api/tasks/'+t.id,{method:'PATCH',body:fd});
+      else await api(`/api/projects/${p.id}/tasks`,{method:'POST',body:fd});
+      closeModal();toast(t?'Task updated':'Task created');viewBoard();
+    }catch(err){toast(err.message)}
+  };
+  const cf=$('#comment-form');
+  if(cf)cf.onsubmit=async e=>{
+    e.preventDefault();const fd=Object.fromEntries(new FormData(e.target));
+    try{const d=await api(`/api/tasks/${t.id}/comments`,{method:'POST',body:fd});
+      const box=$('#comments');
+      if(box.querySelector('p'))box.innerHTML='';
+      box.insertAdjacentHTML('beforeend',commentHtml(d.comment));
+      e.target.reset();toast('Comment posted');
+      const fresh=await api('/api/projects/'+state.projectId);state.board=fresh;
+    }catch(err){toast(err.message)}
+  };
+}
+const commentHtml=c=>`<div class="comment">${avatar(c.user,34)}<div><b>${esc(c.user?c.user.name:'Unknown')}</b>
+  <time>${timeAgo(c.createdAt)}</time><p>${esc(c.text)}</p></div></div>`;
+function renderModalSubtasks(){
+  const box=$('#subtask-list');if(!box)return;
+  const members=(state.board&&state.board.project.members)||[];
+  box.innerHTML=modalSubtasks.length?modalSubtasks.map((x,i)=>`<div class="subtask-row ${x.done?'done':''}">
+    <input type="checkbox" ${x.done?'checked':''} onchange="modalSubtasks[${i}].done=this.checked;renderModalSubtasks()">
+    <span class="st-title">${esc(x.title)}</span>
+    <select onchange="modalSubtasks[${i}].assigneeId=this.value" title="Subtask assignee" style="border:1px solid var(--line);border-radius:9px;padding:6px;background:var(--card);color:var(--ink);max-width:130px">
+      <option value="">Unassigned</option>${members.map(m=>`<option value="${m.id}" ${x.assigneeId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select>
+    <input type="date" value="${esc(x.dueDate||'')}" onchange="modalSubtasks[${i}].dueDate=this.value" title="Subtask due date" style="border:1px solid var(--line);border-radius:9px;padding:6px;background:var(--card);color:var(--ink)">
+    <button type="button" class="icon-btn" title="Delete subtask" onclick="modalSubtasks.splice(${i},1);renderModalSubtasks()">${ic('trash')}</button>
+  </div>`).join(''):'<p style="font-size:13px;color:var(--ink3);padding:4px 0">No subtasks yet — break this task into smaller steps.</p>';
+}
+function addModalSubtask(){
+  const input=$('#subtask-input');const title=input.value.trim();if(!title)return;
+  modalSubtasks.push({id:'st'+Date.now()+Math.floor(Math.random()*999),title,done:false,assigneeId:'',dueDate:''});
+  input.value='';renderModalSubtasks();input.focus();
+}
+const fmtSize=b=>b>1048576?(b/1048576).toFixed(1)+' MB':Math.max(1,Math.round(b/1024))+' KB';
+function renderModalAttachments(){
+  const box=$('#attach-list');if(!box)return;
+  box.innerHTML=modalAttachments.length?modalAttachments.map((a,i)=>`<div class="attach-row">
+    <span class="ic" style="color:var(--accent)">${ic('paperclip')}</span>
+    <a href="${a.dataUrl}" download="${esc(a.name)}" title="Download ${esc(a.name)}">${esc(a.name)}</a>
+    <small>${fmtSize(a.size||0)}</small>
+    <button type="button" class="icon-btn" title="Remove attachment" onclick="modalAttachments.splice(${i},1);renderModalAttachments()">${ic('trash')}</button>
+  </div>`).join(''):'<p style="font-size:13px;color:var(--ink3);padding:4px 0">No files attached yet.</p>';
+}
+async function addModalAttachments(files){
+  for(const file of [...files]){
+    if(modalAttachments.length>=8){toast('Maximum 8 attachments per task');break}
+    if(file.size>3.2*1024*1024){toast(`"${file.name}" is too large (max about 3 MB)`);continue}
+    const dataUrl=await new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=rej;r.readAsDataURL(file)});
+    modalAttachments.push({id:'at'+Date.now()+Math.floor(Math.random()*9999),name:file.name,type:file.type||'application/octet-stream',size:file.size,dataUrl});
+  }
+  renderModalAttachments();
+  const input=$('#attach-input');if(input)input.value='';
+}
+async function deleteTask(taskId){
+  if(!confirm('Delete this task and its comments?'))return;
+  try{await api('/api/tasks/'+taskId,{method:'DELETE'});closeModal();toast('Task deleted');viewBoard()}
+  catch(e){toast(e.message)}
+}
+
+/* ================= Notifications ================= */
+async function openNotifications(){
+  const d=await api('/api/notifications');
+  closeDrawer();
+  const el=document.createElement('div');el.className='drawer';el.id='drawer';
+  el.innerHTML=`<div class="modal-head"><div><h3>Notifications</h3><p>Assignments, comments and board moves.</p></div>
+    <button class="icon-btn" style="background:var(--card);border:1px solid var(--line)" onclick="closeDrawer()">${ic('x')}</button></div>
+    ${d.notifications.length?'<button class="btn ghost sm" style="margin-bottom:14px" onclick="clearNotifications()">Clear all</button>':''}
+    ${d.notifications.length?d.notifications.map(n=>`<button class="notif ${n.read?'':'unread'}" onclick="notificationClick('${n.type||''}','${n.projectId||''}','${n.inviteCode||''}')">
+      <span class="ic" style="color:var(--accent);margin-top:2px">${ic(n.type==='deadline'?'clock':n.type==='invite'?'userPlus':'bell')}</span>
+      <div><p>${esc(n.text)}</p><time>${timeAgo(n.createdAt)}${n.projectId?' · tap to open project':''}</time></div></button>`).join('')
+      :'<div class="empty"><h3>All caught up</h3><p>No notifications yet.</p></div>'}`;
+  document.body.appendChild(el);
+  await api('/api/notifications/read',{method:'POST'});state.unread=0;refreshUnread();
+}
+async function notificationClick(type,projectId,inviteCode){
+  closeDrawer();
+  if(type==='invite'&&inviteCode){
+    try{const d=await api('/api/invites/accept',{method:'POST',body:{code:inviteCode}});
+      toast(`Joined ${d.project.name}`);openBoard(d.project.id);return;
+    }catch(e){toast(e.message)}
+  }
+  if(projectId)openBoard(projectId);
+}
+function closeDrawer(){const d=$('#drawer');if(d)d.remove()}
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){closeModal();closeDrawer()}
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&state.user){e.preventDefault();openGlobalSearch()}
+});
+
+
+/* ================= Calendar ================= */
+async function viewCalendar(){
+  const d=await api('/api/calendar');
+  const base=new Date();base.setDate(1);base.setMonth(base.getMonth()+state.calOffset);
+  const year=base.getFullYear(),month=base.getMonth();
+  const firstDow=(new Date(year,month,1).getDay()+6)%7;
+  const daysInMonth=new Date(year,month+1,0).getDate();
+  const cells=[];
+  for(let i=0;i<firstDow;i++)cells.push(null);
+  for(let day=1;day<=daysInMonth;day++)cells.push(day);
+  while(cells.length%7)cells.push(null);
+  const byDate={};
+  d.tasks.forEach(t=>{(byDate[t.dueDate]=byDate[t.dueDate]||[]).push(t)});
+  const monthName=base.toLocaleDateString('en-GB',{month:'long',year:'numeric'});
+  const upcoming=d.tasks.filter(t=>t.column!=='Done'&&t.dueDate>=todayStr())
+    .sort((a,b)=>a.dueDate.localeCompare(b.dueDate)).slice(0,8);
+  $('#main').innerHTML=`
+  ${headHtml('Calendar','Every deadline across your projects, in one view.',
+    `<button class="btn ghost" onclick="state.calOffset--;viewCalendar()">‹ Prev</button>
+     <button class="btn ghost" onclick="state.calOffset=0;viewCalendar()">Today</button>
+     <button class="btn ghost" onclick="state.calOffset++;viewCalendar()">Next ›</button>`)}
+  <div class="panel" style="margin-bottom:16px">
+    <h3 style="font-size:22px;margin-bottom:16px">${monthName}</h3>
+    <div class="cal-grid">${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(x=>`<div class="cal-dow">${x}</div>`).join('')}
+    ${cells.map(day=>{
+      if(!day)return '<div class="cal-day other"></div>';
+      const key=`${year}-${String(month+1).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+      const list=byDate[key]||[];
+      return `<div class="cal-day ${key===todayStr()?'today':''}"><div class="dnum">${day}</div>
+        ${list.slice(0,3).map(t=>`<button class="cal-task ${t.column==='Done'?'done':''}" style="--pc:${esc(t.projectColor||'#E85D26')}"
+          title="${esc(t.title)} · ${esc(t.projectName||'')}" onclick="openBoard('${t.projectId}')">${esc(t.title)}</button>`).join('')}
+        ${list.length>3?`<span class="cal-more">+${list.length-3} more</span>`:''}</div>`;
+    }).join('')}</div>
+  </div>
+  <div class="panel"><h3>Upcoming deadlines</h3><p class="p-sub">Soonest first. Tap a task's project to open its board.</p>
+    ${upcoming.length?upcoming.map(t=>`<div class="list-row" style="cursor:pointer" onclick="openBoard('${t.projectId}')">${avatar(t.assignee,34)}
+      <div class="grow"><b>${esc(t.title)}</b><p>${esc(t.projectName||'')} · ${esc(t.column)} · due ${fmtDate(t.dueDate)}</p></div>
+      <span class="chip ${t.priority.toLowerCase()}">${esc(t.priority)}</span></div>`).join('')
+      :'<p style="color:var(--ink2);font-size:14px">No upcoming deadlines.</p>'}
+  </div>`;
+}
+
+/* ================= Settings ================= */
+function viewSettings(){
+  const u=state.user,st=u.settings||{accent:'#E85D26',notifications:true,compact:false};
+  $('#main').innerHTML=`
+  ${headHtml('Settings','Your profile, password and workspace preferences.')}
+  <div class="settings-grid">
+    <div class="panel"><h3>Profile</h3><p class="p-sub">How your team sees you on boards and comments.</p>
+      <div style="display:flex;gap:16px;align-items:center;margin-bottom:20px">${avatar(u,64)}
+        <div><b style="font-size:18px">${esc(u.name)}</b><p style="color:var(--ink2);font-size:13px">@${esc(u.username)} · ${esc(u.email)}${u.role==='admin'?' · Admin':''}</p></div></div>
+      <form id="profile-form">
+        <div class="form-row"><div class="field"><label>Full name</label><input name="name" required value="${esc(u.name)}"></div>
+        <div class="field"><label>Username</label><input name="username" required value="${esc(u.username)}"></div></div>
+        <div class="form-row"><div class="field"><label>Email</label><input name="email" type="email" required value="${esc(u.email)}"></div>
+        <div class="field"><label>Job title</label><input name="title" value="${esc(u.title||'')}" placeholder="e.g. Full Stack Developer"></div></div>
+        <div class="field"><label>Bio</label><textarea name="bio" placeholder="A short line about you…">${esc(u.bio||'')}</textarea></div>
+        <button class="btn accent" type="submit">Save profile</button>
+      </form>
+    </div>
+    <div>
+      <div class="panel" style="margin-bottom:16px"><h3>Preferences</h3><p class="p-sub">Make FlowBoard feel like yours.</p>
+        <div class="field"><label>Accent colour</label><div class="accent-row">
+          ${['#E85D26','#1F6F5B','#33526B','#8C3B2E','#B7791F','#5B4A8A'].map(c=>
+            `<button type="button" class="color-dot ${st.accent===c?'sel':''}" style="background:${c}" title="${c}" onclick="setAccent('${c}')"></button>`).join('')}
+        </div></div>
+        <div class="field"><label>Theme</label>
+          <div class="seg">
+            <button type="button" class="${currentTheme()==='light'?'on':''}" onclick="setTheme('light')">${ic('sun')} Light</button>
+            <button type="button" class="${currentTheme()==='dark'?'on':''}" onclick="setTheme('dark')">${ic('moon')} Dark</button>
+          </div></div>
+        <div class="toggle-row"><div><b>Notifications</b><p>Assignments, comments and board moves.</p></div>
+          <button class="switch ${st.notifications?'on':''}" onclick="togglePref('notifications')" aria-label="Toggle notifications"></button></div>
+        <div class="toggle-row"><div><b>Deadline reminders</b><p>Get notified before tasks assigned to you are due, and when they slip.</p></div>
+          <button class="switch ${st.deadlineReminders!==false?'on':''}" onclick="togglePref('deadlineReminders')" aria-label="Toggle deadline reminders"></button></div>
+        <div class="field" style="margin-top:14px"><label>Remind me</label>
+          <select id="reminder-days" onchange="setReminderDays(this.value)" style="width:100%;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:11px 13px;color:var(--ink)">
+            ${[[0,'On the due date'],[1,'1 day before'],[2,'2 days before'],[3,'3 days before'],[7,'7 days before']].map(([v,l])=>`<option value="${v}" ${Number(st.reminderDays??2)===v?'selected':''}>${l}</option>`).join('')}
+          </select></div>
+        <button class="btn ghost sm" onclick="checkRemindersNow()">${ic('bell')} Check deadlines now</button>
+        <div class="toggle-row"><div><b>Compact layout</b><p>Tighter cards and panels for dense boards.</p></div>
+          <button class="switch ${st.compact?'on':''}" onclick="togglePref('compact')" aria-label="Toggle compact layout"></button></div>
+      </div>
+      <div class="panel" style="margin-bottom:16px"><h3>Change password</h3><p class="p-sub">Use at least 6 characters.</p>
+        <form id="password-form">
+          <div class="field"><label>Current password</label><input name="currentPassword" type="password" required autocomplete="current-password"></div>
+          <div class="field"><label>New password</label><input name="newPassword" type="password" required minlength="6" autocomplete="new-password"></div>
+          <button class="btn" type="submit">Update password</button>
+        </form></div>
+      <div class="panel" style="margin-bottom:16px"><h3>Session</h3><p class="p-sub">Sign out of FlowBoard on this device.</p>
+        <button class="btn ghost" onclick="logout()">${ic('logout')} Sign out</button></div>
+      ${u.role!=='admin'?`<div class="panel"><h3>Danger zone</h3><p class="p-sub">Delete your account and leave all projects. This cannot be undone.</p>
+        <button class="btn danger" onclick="deleteAccount()">${ic('trash')} Delete my account</button></div>`:''}
+    </div>
+  </div>`;
+  $('#profile-form').onsubmit=async e=>{
+    e.preventDefault();const fd=Object.fromEntries(new FormData(e.target));
+    try{const d=await api('/api/me',{method:'PATCH',body:{...fd,settings:state.user.settings}});
+      state.user=d.user;toast('Profile saved');renderApp()}
+    catch(err){toast(err.message)}
+  };
+  $('#password-form').onsubmit=async e=>{
+    e.preventDefault();const fd=Object.fromEntries(new FormData(e.target));
+    try{await api('/api/me/password',{method:'POST',body:fd});e.target.reset();toast('Password updated')}
+    catch(err){toast(err.message)}
+  };
+}
+async function saveSettings(settings){
+  const u=state.user;
+  const d=await api('/api/me',{method:'PATCH',body:{name:u.name,username:u.username,email:u.email,title:u.title||'',bio:u.bio||'',settings}});
+  state.user=d.user;applyPrefs();
+}
+async function setAccent(c){
+  try{await saveSettings({...(state.user.settings||{}),accent:c});toast('Accent updated');viewSettings()}
+  catch(e){toast(e.message)}
+}
+async function togglePref(key){
+  const st={...(state.user.settings||{})};st[key]=!st[key];
+  try{await saveSettings(st);viewSettings()}catch(e){toast(e.message)}
+}
+async function setReminderDays(v){
+  try{await saveSettings({...(state.user.settings||{}),reminderDays:Number(v)});toast('Reminder timing saved')}
+  catch(e){toast(e.message)}
+}
+async function checkRemindersNow(){
+  try{const d=await api('/api/reminders/run',{method:'POST'});
+    toast(d.created?`${d.created} deadline reminder(s) created`:'No new deadline reminders');refreshUnread()}
+  catch(e){toast(e.message)}
+}
+async function deleteAccount(){
+  if(!confirm('Delete your FlowBoard account permanently?'))return;
+  try{await api('/api/me',{method:'DELETE'});state.token='';state.user=null;localStorage.removeItem('fb_token');renderLanding()}
+  catch(e){toast(e.message)}
+}
+
+/* ================= Global search ================= */
+function openGlobalSearch(){
+  openModal(`${modalHead('Search FlowBoard','Projects, tasks and people across your workspace.')}
+    <label class="search-box" style="width:100%;margin-bottom:16px">${ic('search')}
+      <input id="global-q" placeholder="Type to search…" autocomplete="off"></label>
+    <div id="global-results"><p style="color:var(--ink2);font-size:14px">Start typing — results appear instantly.</p></div>`,true);
+  const input=$('#global-q');input.focus();
+  let timer;
+  input.oninput=()=>{
+    clearTimeout(timer);
+    timer=setTimeout(async()=>{
+      const q=input.value.trim();const box=$('#global-results');
+      if(!q){box.innerHTML='<p style="color:var(--ink2);font-size:14px">Start typing — results appear instantly.</p>';return}
+      try{
+        const d=await api('/api/search?q='+encodeURIComponent(q));
+        box.innerHTML=
+          (d.projects.length?'<p class="eyebrow" style="margin:8px 0">Projects</p>'+d.projects.map(p=>
+            `<button class="search-result" onclick="closeModal();openBoard('${p.id}')"><span style="width:12px;height:12px;border-radius:4px;background:${esc(p.color||'#E85D26')}"></span>
+             <span class="grow" style="flex:1"><b>${esc(p.name)}</b><br><small style="color:var(--ink2)">${p.doneCount}/${p.taskCount} tasks · ${p.progress}%</small></span></button>`).join(''):'')+
+          (d.tasks.length?'<p class="eyebrow" style="margin:14px 0 8px">Tasks</p>'+d.tasks.map(t=>
+            `<button class="search-result" onclick="closeModal();openBoard('${t.projectId}')">${avatar(t.assignee,32)}
+             <span style="flex:1"><b>${esc(t.title)}</b><br><small style="color:var(--ink2)">${esc(t.projectName||'')} · ${esc(t.column)}${t.dueDate?' · due '+fmtDate(t.dueDate):''}</small></span>
+             <span class="chip ${t.priority.toLowerCase()}">${esc(t.priority)}</span></button>`).join(''):'')+
+          (d.people.length?'<p class="eyebrow" style="margin:14px 0 8px">People</p>'+d.people.map(u=>
+            `<div class="search-result">${avatar(u,32)}<span style="flex:1"><b>${esc(u.name)}</b><br>
+             <small style="color:var(--ink2)">@${esc(u.username)} · ${esc(u.email)}</small></span></div>`).join(''):'')+
+          (!d.projects.length&&!d.tasks.length&&!d.people.length?'<p style="color:var(--ink2);font-size:14px">No matches found.</p>':'');
+      }catch(e){box.innerHTML=`<div class="error-box">${esc(e.message)}</div>`}
+    },220);
+  };
+}
+async function clearNotifications(){
+  try{await api('/api/notifications/clear',{method:'POST'});state.unread=0;closeDrawer();toast('Notifications cleared');refreshUnread()}
+  catch(e){toast(e.message)}
+}
+async function removeMember(userId){
+  if(!confirm('Remove this member from the project?'))return;
+  try{await api(`/api/projects/${state.projectId}/members/${userId}`,{method:'DELETE'});
+    toast('Member removed');closeModal();viewBoard()}
+  catch(e){toast(e.message)}
+}
+function openProjectEditModal(){
+  const p=state.board.project;pickedColor=p.color||PROJECT_COLORS[0];
+  openModal(`${modalHead('Edit project','Name, goal, deadline and status.')}
+  <form id="project-edit-form">
+    <div class="field"><label>Project name</label><input name="name" required value="${esc(p.name)}"></div>
+    <div class="field"><label>Description</label><textarea name="description">${esc(p.description||'')}</textarea></div>
+    <div class="form-row"><div class="field"><label>Deadline</label><input name="dueDate" type="date" value="${esc(p.dueDate||'')}"></div>
+    <div class="field"><label>Status</label><select name="status">
+      ${['Active','At risk','On hold','Completed'].map(x=>`<option ${(p.status||'Active')===x?'selected':''}>${x}</option>`).join('')}</select></div></div>
+    <div class="field"><label>Colour</label><div class="color-row">
+      ${PROJECT_COLORS.map(c=>`<button type="button" class="color-dot ${pickedColor===c?'sel':''}" style="background:${c}" onclick="pickedColor='${c}';$$('.color-dot').forEach(x=>x.classList.remove('sel'));this.classList.add('sel')"></button>`).join('')}
+    </div></div>
+    <div class="modal-actions"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button>
+    <button class="btn accent" type="submit">Save project</button></div>
+  </form>`);
+  $('#project-edit-form').onsubmit=async e=>{
+    e.preventDefault();const fd=Object.fromEntries(new FormData(e.target));
+    try{await api('/api/projects/'+p.id,{method:'PATCH',body:{...fd,color:pickedColor}});
+      closeModal();toast('Project updated');viewBoard()}
+    catch(err){toast(err.message)}
+  };
+}
+
+/* ================= Boot ================= */
+(async()=>{
+  const inviteCode=new URLSearchParams(location.search).get('invite');
+  if(inviteCode){localStorage.setItem('fb_invite',inviteCode);history.replaceState({},'',location.pathname)}
+  if(state.token){
+    try{const d=await api('/api/me');state.user=d.user;
+      if(await acceptPendingInvite()){renderApp()}else enterApp();return}
+    catch(e){state.token='';localStorage.removeItem('fb_token')}
+  }
+  renderLanding();
+  if(inviteCode){
+    try{const d=await api('/api/invites/'+inviteCode);
+      toast(`Invite: join "${d.invite.projectName}" — sign in or create an account to accept.`);
+      renderAuth('register');
+    }catch(e){localStorage.removeItem('fb_invite');toast(e.message)}
+  }
+})();
