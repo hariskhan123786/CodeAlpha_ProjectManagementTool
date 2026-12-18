@@ -44,13 +44,25 @@ const avatar=(u,size)=>u?`<span class="avatar" title="${esc(u.name)}" style="bac
 const logoHtml=`<span class="logo"><span class="logo-mark"><i></i><i></i><i></i></span>FlowBoard</span>`;
 const fmtDate=d=>{if(!d)return'';const t=new Date(d+'T00:00:00');return isNaN(t)?esc(d):t.toLocaleDateString('en-GB',{day:'numeric',month:'short'})};
 const timeAgo=iso=>{const s=(Date.now()-new Date(iso))/1e3;if(s<60)return'just now';if(s<3600)return Math.floor(s/60)+'m ago';if(s<86400)return Math.floor(s/3600)+'h ago';return Math.floor(s/86400)+'d ago'};
-const todayStr=()=>new Date().toISOString().slice(0,10);
+const todayStr=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Karachi',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+/* Markdown-lite: escape first (no XSS), then bold/italic/code/safe links. */
+const md=raw=>esc(raw)
+  .replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>')
+  .replace(/(^|[^*])\*([^*]+)\*/g,'$1<i>$2</i>')
+  .replace(/`([^`]+)`/g,'<code>$1</code>')
+  .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,'<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+  .replace(/@([a-z0-9_.-]{3,30})/gi,'<b class="mention">@$1</b>')
+  .replace(/\n/g,'<br>');
 let toastTimer;
-function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),3200)}
+function toast(msg,actionLabel,actionFn){const t=$('#toast');t.innerHTML='';
+  const span=document.createElement('span');span.textContent=msg;t.appendChild(span);
+  if(actionLabel&&actionFn){const b=document.createElement('button');b.className='toast-action';b.textContent=actionLabel;
+    b.onclick=()=>{t.classList.remove('show');actionFn()};t.appendChild(b)}
+  t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),actionLabel?6000:3200)}
 
 document.documentElement.dataset.theme=localStorage.getItem('fb_theme')||'light';
 const state={token:localStorage.getItem('fb_token')||'',user:null,view:'dashboard',projectId:null,board:null,
-  filters:{q:'',priority:'',assignee:'',label:'',due:'',sort:'manual'},activityQ:'',activityType:'',activityShowAll:false,unread:0,projectSearch:'',calOffset:0,teamSearch:''};
+  filters:{q:'',priority:'',assignee:'',label:'',due:'',sort:'manual'},activityQ:'',activityType:'',activityShowAll:false,unread:0,projectSearch:'',calOffset:0,teamSearch:'',boardMode:'board',selectMode:false,selected:new Set(),presence:[],pollTimer:null,templates:null};
 async function api(path,opts={}){
   const res=await fetch(path,{method:opts.method||'GET',headers:{'Content-Type':'application/json',
     ...(state.token?{Authorization:'Bearer '+state.token}:{})},
@@ -247,14 +259,15 @@ function renderApp(){
       <div class="side-user">${avatar(u,38)}<div class="who"><b>${esc(u.name)}</b><span>${esc(u.email)}</span></div>
         <button class="icon-btn" title="Sign out" onclick="logout()">${ic('logout')}</button></div>
     </aside>
-    <main class="main" id="main"><div class="empty"><p>Loading…</p></div></main>
+    <main class="main" id="main"><div class="skeleton-wrap" aria-label="Loading"><div class="skeleton sk-title"></div><div class="skeleton-grid">${'<div class="skeleton sk-card"></div>'.repeat(4)}</div><div class="skeleton sk-panel"></div></div></main>
     <nav class="mobile-nav" style="--mn-cols:${nav.length}" aria-label="Main">
       ${nav.map(([v,label,icon])=>`<button class="${state.view===v?'active':''}" aria-label="${label}" aria-current="${state.view===v?'page':'false'}" onclick="go('${v}')"><span class="mn-ic">${ic(icon)}</span><span class="mn-label">${label==='Dashboard'?'Home':label}</span></button>`).join('')}
     </nav></div>`;
   refreshUnread();
   applyPrefs();({dashboard:viewDashboard,projects:viewProjects,board:viewBoard,calendar:viewCalendar,team:viewTeam,settings:viewSettings,admin:viewAdmin}[state.view]||viewDashboard)();
 }
-function go(view){state.view=view;renderApp()}
+function go(view){stopBoardPolling();state.view=view;renderApp()}
+function stopBoardPolling(){if(state.pollTimer){clearInterval(state.pollTimer);state.pollTimer=null}}
 function applyPrefs(){
   const st=(state.user&&state.user.settings)||{};
   if(st.accent)document.documentElement.style.setProperty('--accent',st.accent);
@@ -308,6 +321,7 @@ async function viewDashboard(){
         <span class="s-icon" style="background:${bg};color:${fg}">${ic(i)}</span></div>
         <div class="s-value">${v}</div><div class="s-sub">${sub}</div></div>`).join('')}
   </div>
+  ${onboardingHtml(d)}
   <div class="panel-grid">
     <div class="panel"><h3>Tasks by status</h3><p class="p-sub">Where work is sitting right now, across all your projects.</p>
       ${d.byColumn.map(c=>`<div class="bar-row"><span>${c.column}</span>
@@ -355,8 +369,9 @@ async function viewProjects(){
      <button class="btn accent" onclick="openProjectModal()">${ic('plus')} New project</button>`)}
   ${list.length?`<div class="project-grid">${list.map(projectCard).join('')}</div>`
     :`<div class="panel empty"><h3>${q?'No matches':'No projects yet'}</h3>
-       <p>${q?'Try a different search term.':'Create your first project and invite your team to the board.'}</p>
-       <button class="btn accent" onclick="openProjectModal()">${ic('plus')} Create project</button></div>`}`;
+       <p>${q?'Try a different search term.':'Start from a template or create a blank project and invite your team.'}</p>
+       <button class="btn accent" onclick="openProjectModal()">${ic('plus')} Create project</button>
+       ${q?'':templateCardsHtml()}</div>`}`;
 }
 function viewProjectsKeepFocus(input){
   const pos=input.selectionStart;
@@ -371,62 +386,114 @@ async function viewBoard(){
     if(d.projects.length){state.projectId=d.projects[0].id}
     else{$('#main').innerHTML=headHtml('Board','')+`<div class="panel empty"><h3>No project selected</h3>
       <p>Create a project first — its Kanban board will appear here.</p>
-      <button class="btn accent" onclick="openProjectModal()">${ic('plus')} Create project</button></div>`;return}
+      <button class="btn accent" onclick="openProjectModal()">${ic('plus')} Create project</button>${templateCardsHtml()}</div>`;return}
   }
   const d=await api('/api/projects/'+state.projectId);
   state.board=d;
+  renderBoard();
+  startBoardPolling();
+}
+/* Client-side filtering: typing never refetches the board. */
+let boardFilterTimer=null;
+function boardFilterChanged(input){
+  clearTimeout(boardFilterTimer);
+  boardFilterTimer=setTimeout(()=>{
+    const pos=input?input.selectionStart:null;
+    renderBoard();
+    if(input){const el=$('.board-tools .search-box input');if(el){el.focus();el.setSelectionRange(pos,pos)}}
+  },160);
+}
+function activityFilterChanged(input){
+  clearTimeout(boardFilterTimer);
+  boardFilterTimer=setTimeout(()=>{
+    const pos=input.selectionStart;renderBoard();
+    const el=$('.activity-tools .search-box input');if(el){el.focus();el.setSelectionRange(pos,pos)}
+  },160);
+}
+function renderBoard(){
+  const d=state.board;if(!d)return;
   const p=d.project,f=state.filters;
+  const canEdit=['member','owner'].includes(d.myRole);
+  const isOwner=d.myRole==='owner';
   const labels=[...new Set(d.tasks.flatMap(t=>t.labels||[]))].sort();
   let tasks=d.tasks.filter(t=>{
     const q=f.q.toLowerCase();
-    const dueOk=!f.due||(f.due==='overdue'&&t.dueDate&&t.dueDate<todayStr()&&t.column!=='Done')||
+    const done=!!t.completedAt;
+    const dueOk=!f.due||(f.due==='overdue'&&t.dueDate&&t.dueDate<todayStr()&&!done)||
       (f.due==='today'&&t.dueDate===todayStr())||
-      (f.due==='week'&&t.dueDate&&t.dueDate>=todayStr()&&t.dueDate<=new Date(Date.now()+7*864e5).toISOString().slice(0,10)&&t.column!=='Done')||
+      (f.due==='week'&&t.dueDate&&t.dueDate>=todayStr()&&t.dueDate<=new Date(Date.now()+7*864e5).toISOString().slice(0,10)&&!done)||
       (f.due==='none'&&!t.dueDate);
-    return (!q||t.title.toLowerCase().includes(q)||(t.description||'').toLowerCase().includes(q)||(t.labels||[]).join(' ').toLowerCase().includes(q)||(t.assignee&&t.assignee.name.toLowerCase().includes(q)))&&
-    (!f.priority||t.priority===f.priority)&&(!f.assignee||t.assigneeId===f.assignee)&&
+    return (!q||t.title.toLowerCase().includes(q)||(t.description||'').toLowerCase().includes(q)||(t.labels||[]).join(' ').toLowerCase().includes(q)||(t.assignees||[]).some(a=>a.name.toLowerCase().includes(q)))&&
+    (!f.priority||t.priority===f.priority)&&(!f.assignee||(t.assigneeIds||[t.assigneeId]).includes(f.assignee))&&
     (!f.label||(t.labels||[]).includes(f.label))&&dueOk});
   if(f.sort==='due')tasks=[...tasks].sort((a,b)=>String(a.dueDate||'9999').localeCompare(String(b.dueDate||'9999')));
   if(f.sort==='priority'){const w={High:0,Medium:1,Low:2};tasks=[...tasks].sort((a,b)=>w[a.priority]-w[b.priority])}
   if(f.sort==='title')tasks=[...tasks].sort((a,b)=>a.title.localeCompare(b.title));
+  if(f.sort==='manual')tasks=[...tasks].sort((a,b)=>(a.position||0)-(b.position||0));
+  const colDefs=d.columnDefs||d.columns.map((name,i)=>({id:'col_'+i,name,wipLimit:0}));
   $('#main').innerHTML=`
   ${headHtml(esc(p.name),esc(p.description||''),
-    `<button class="btn ghost" onclick="openProjectEditModal()">${ic('edit')} Edit project</button>
-     <button class="btn ghost" onclick="openMemberModal()">${ic('userPlus')} Add member</button>
-     <button class="btn accent" onclick="openTaskModal(null,'To Do')">${ic('plus')} New task</button>`)}
+    `${isOwner?`<button class="btn ghost" onclick="openProjectEditModal()">${ic('edit')} Edit project</button>`:''}
+     <button class="btn ghost" onclick="openMemberModal()">${ic('userPlus')} Members</button>
+     ${canEdit?`<button class="btn accent" onclick="openTaskModal(null,'${esc(d.columns[0])}')">${ic('plus')} New task</button>`:''}`)}
   <div class="board-tools">
-    <label class="search-box">${ic('search')}<input placeholder="Search tasks…" value="${esc(f.q)}" oninput="state.filters.q=this.value;viewBoardKeepFocus(this)"></label>
-    <select onchange="state.filters.priority=this.value;viewBoard()">
+    <label class="search-box">${ic('search')}<input id="board-search" placeholder="Search tasks… ( / )" value="${esc(f.q)}" oninput="state.filters.q=this.value;boardFilterChanged(this)"></label>
+    <select onchange="state.filters.priority=this.value;renderBoard()">
       <option value="">All priorities</option>${['High','Medium','Low'].map(x=>`<option ${f.priority===x?'selected':''}>${x}</option>`).join('')}</select>
-    <select onchange="state.filters.assignee=this.value;viewBoard()">
+    <select onchange="state.filters.assignee=this.value;renderBoard()">
       <option value="">Everyone</option>${p.members.map(m=>`<option value="${m.id}" ${f.assignee===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select>
-    <select onchange="state.filters.label=this.value;viewBoard()">
+    <select onchange="state.filters.label=this.value;renderBoard()">
       <option value="">All labels</option>${labels.map(l=>`<option ${f.label===l?'selected':''}>${esc(l)}</option>`).join('')}</select>
-    <select onchange="state.filters.due=this.value;viewBoard()">
+    <select onchange="state.filters.due=this.value;renderBoard()">
       <option value="">Any due date</option>
       ${[['overdue','Overdue'],['today','Due today'],['week','Due this week'],['none','No due date']].map(([v,l])=>`<option value="${v}" ${f.due===v?'selected':''}>${l}</option>`).join('')}</select>
-    <select onchange="state.filters.sort=this.value;viewBoard()">
+    <select onchange="state.filters.sort=this.value;renderBoard()">
       ${[['manual','Sort: board order'],['due','Sort: due date'],['priority','Sort: priority'],['title','Sort: title']].map(([v,l])=>`<option value="${v}" ${f.sort===v?'selected':''}>${l}</option>`).join('')}</select>
-    ${(f.q||f.priority||f.assignee||f.label||f.due)?`<button class="btn ghost sm" onclick="state.filters={q:'',priority:'',assignee:'',label:'',due:'',sort:'manual'};viewBoard()">Clear filters</button>`:''}
+    ${(f.q||f.priority||f.assignee||f.label||f.due)?`<button class="btn ghost sm" onclick="state.filters={q:'',priority:'',assignee:'',label:'',due:'',sort:'manual'};renderBoard()">Clear filters</button>`:''}
     <span style="font-size:13px;color:var(--ink2);font-weight:700">${tasks.length} of ${d.tasks.length} tasks</span>
-    <span class="avatar-stack" title="Project members">${p.members.map(m=>avatar(m,30)).join('')}</span>
-    <span style="font-size:13px;color:var(--ink2);font-weight:600">${p.doneCount}/${p.taskCount} done · ${p.progress}%</span>
-    ${p.ownerId===state.user.id||state.user.role==='admin'?`<button class="btn danger sm" style="margin-left:auto" onclick="deleteProject()">${ic('trash')} Delete project</button>`:''}
+    <span class="avatar-stack presence-stack" title="Online now">${(state.presence.length?state.presence:p.members).map(m=>`<span class="presence-wrap">${avatar(m,30)}${state.presence.some(x=>x.id===m.id)?'<i class="presence-dot"></i>':''}</span>`).join('')}</span>
+    <span style="font-size:13px;color:var(--ink2);font-weight:600">${p.doneCount}/${p.taskCount} done · ${p.progress}% · ${esc(d.myRole||'member')}</span>
   </div>
-  <div class="board">
-    ${d.columns.map(col=>{const colTasks=tasks.filter(t=>t.column===col);return `
-    <div class="column" data-col="${col}" ondragover="event.preventDefault();this.classList.add('drag-over')"
-         ondragleave="this.classList.remove('drag-over')" ondrop="dropTask(event,'${col}')">
-      <div class="col-head"><span class="col-dot" style="background:${COL_COLORS[col]}"></span><h4>${col}</h4>
-        <span class="col-count">${colTasks.length}</span></div>
-      ${colTasks.map(t=>taskCard(t,d.columns)).join('')}
-      <button class="add-task-btn" onclick="openTaskModal(null,'${col}')">${ic('plus')} Add task</button>
+  <div class="board-actions">
+    <div class="seg">
+      <button class="${state.boardMode==='board'?'on':''}" onclick="state.boardMode='board';renderBoard()">${ic('board')} Board</button>
+      <button class="${state.boardMode==='timeline'?'on':''}" onclick="state.boardMode='timeline';renderBoard()">${ic('chart')} Timeline</button>
+    </div>
+    <button class="btn ghost sm" onclick="downloadExport('csv')">${ic('download')} Export CSV</button>
+    <button class="btn ghost sm" onclick="downloadExport('html')">${ic('download')} Print / PDF</button>
+    ${canEdit?`<button class="btn ghost sm ${state.selectMode?'accent':''}" onclick="state.selectMode=!state.selectMode;state.selected.clear();renderBoard()">${ic('check')} ${state.selectMode?'Done selecting':'Select'}</button>`:''}
+    <button class="btn ghost sm" onclick="openTrash()">${ic('trash')} Trash</button>
+    ${isOwner?`<button class="btn ghost sm" onclick="addColumn()">${ic('plus')} Add column</button>
+    <button class="btn danger sm" style="margin-left:auto" onclick="deleteProject()">${ic('trash')} Delete project</button>`:''}
+  </div>
+  ${state.selectMode&&state.selected.size?`<div class="bulk-bar"><b>${state.selected.size} selected</b>
+    <select id="bulk-column">${d.columns.map(c=>`<option>${esc(c)}</option>`).join('')}</select>
+    <button class="btn accent sm" onclick="bulkAction('move')">Move</button>
+    <select id="bulk-assignee">${p.members.map(m=>`<option value="${m.id}">${esc(m.name)}</option>`).join('')}</select>
+    <button class="btn ghost sm" onclick="bulkAction('assign')">Assign</button>
+    <button class="btn danger sm" onclick="bulkAction('delete')">Move to trash</button></div>`:''}
+  ${state.boardMode==='timeline'?timelineHtml(tasks):`
+  <div class="board" style="--cols:${colDefs.length}">
+    ${colDefs.map((col,ci)=>{const colTasks=tasks.filter(t=>t.column===col.name);
+      const overWip=col.wipLimit&&colTasks.length>col.wipLimit;return `
+    <div class="column" data-col="${esc(col.name)}" ondragover="event.preventDefault();this.classList.add('drag-over')"
+         ondragleave="this.classList.remove('drag-over')" ondrop="dropTask(event,'${esc(col.name)}')">
+      <div class="col-head"><span class="col-dot" style="background:${COL_COLORS[col.name]||'#8A8171'}"></span><h4>${esc(col.name)}</h4>
+        <span class="col-count ${overWip?'wip-over':''}" title="${col.wipLimit?'WIP limit '+col.wipLimit:''}">${colTasks.length}${col.wipLimit?'/'+col.wipLimit:''}</span>
+        ${isOwner?`<span class="col-menu">
+          ${ci>0?`<button title="Move column left" onclick="moveColumn('${col.id}',-1)">‹</button>`:''}
+          ${ci<colDefs.length-1?`<button title="Move column right" onclick="moveColumn('${col.id}',1)">›</button>`:''}
+          <button title="Rename / WIP limit" onclick="editColumn('${col.id}')">${ic('edit')}</button>
+          <button title="Delete column" onclick="deleteColumn('${col.id}','${esc(col.name)}')">${ic('trash')}</button></span>`:''}
+      </div>
+      ${colTasks.length?colTasks.map(t=>taskCard(t,d.columns)).join(''):'<p class="col-empty">No tasks here yet.<br>Drag a card in or add one below.</p>'}
+      ${canEdit?`<button class="add-task-btn" onclick="openTaskModal(null,'${esc(col.name)}')">${ic('plus')} Add task</button>`:''}
     </div>`}).join('')}
-  </div>
+  </div>`}
   <div class="panel" style="margin-top:6px"><h3>Project activity history</h3><p class="p-sub">Full history of this project — search or filter by type.</p>
     <div class="activity-tools">
-      <label class="search-box" style="flex:1">${ic('search')}<input placeholder="Search activity…" value="${esc(state.activityQ)}" oninput="state.activityQ=this.value;viewBoardKeepActivityFocus(this)"></label>
-      <select onchange="state.activityType=this.value;viewBoard()">
+      <label class="search-box" style="flex:1">${ic('search')}<input placeholder="Search activity…" value="${esc(state.activityQ)}" oninput="state.activityQ=this.value;activityFilterChanged(this)"></label>
+      <select onchange="state.activityType=this.value;renderBoard()">
         <option value="">All activity</option>
         ${[['task','Tasks'],['member','Members'],['general','General']].map(([v,l])=>`<option value="${v}" ${state.activityType===v?'selected':''}>${l}</option>`).join('')}
       </select>
@@ -437,51 +504,91 @@ async function viewBoard(){
       const shown=state.activityShowAll?list:list.slice(0,10);
       return list.length?shown.map(a=>`<div class="list-row">${avatar(a.user,32)}
         <div class="grow"><p style="font-size:13.5px;color:var(--ink)">${esc(a.text)}</p>
-        <p>${a.user?esc(a.user.name)+' · ':''}${new Date(a.createdAt).toLocaleString('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})} · ${timeAgo(a.createdAt)}</p></div>
+        <p>${a.user?esc(a.user.name)+' · ':''}${new Date(a.createdAt).toLocaleString('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Karachi'})} · ${timeAgo(a.createdAt)}</p></div>
         <span class="chip">${esc(a.type||'general')}</span></div>`).join('')+
-        (list.length>10?`<button class="btn ghost sm" style="margin-top:12px" onclick="state.activityShowAll=!state.activityShowAll;viewBoard()">${state.activityShowAll?'Show less':'Show all '+list.length+' events'}</button>`:'')
+        (list.length>10?`<button class="btn ghost sm" style="margin-top:12px" onclick="state.activityShowAll=!state.activityShowAll;renderBoard()">${state.activityShowAll?'Show less':'Show all '+list.length+' events'}</button>`:'')
         :'<p style="color:var(--ink2);font-size:14px">No activity matches.</p>';
     })()}</div></div>`;
   initTouchDrag();
 }
-function viewBoardKeepActivityFocus(input){
-  const pos=input.selectionStart;
-  viewBoard().then(()=>{const el=$('.activity-tools .search-box input');if(el){el.focus();el.setSelectionRange(pos,pos)}});
+function timelineHtml(tasks){
+  const dated=tasks.filter(t=>t.startDate||t.dueDate);
+  if(!dated.length)return `<div class="panel empty"><h3>No dates yet</h3><p>Add a start or due date to tasks and they will appear on the timeline.</p></div>`;
+  const times=dated.flatMap(t=>[t.startDate,t.dueDate].filter(Boolean)).sort();
+  const min=new Date(times[0]+'T00:00:00'),max=new Date(times[times.length-1]+'T00:00:00');
+  const span=Math.max(1,(max-min)/864e5);
+  const pct=d=>Math.min(100,Math.max(0,(new Date(d+'T00:00:00')-min)/864e5/span*100));
+  return `<div class="panel timeline-panel"><h3>Timeline</h3><p class="p-sub">${fmtDate(times[0])} → ${fmtDate(times[times.length-1])} · Asia/Karachi dates</p>
+  ${dated.sort((a,b)=>String(a.startDate||a.dueDate).localeCompare(String(b.startDate||b.dueDate))).map(t=>{
+    const from=t.startDate||t.dueDate,to=t.dueDate||t.startDate;
+    const left=pct(from),width=Math.max(3,pct(to)-left);
+    return `<div class="gantt-row"><span class="gantt-label" title="${esc(t.title)}">${esc(t.title)}</span>
+      <div class="gantt-track"><div class="gantt-bar ${t.completedAt?'done':''}" style="left:${left}%;width:${width}%;background:${PRI_COLORS[t.priority]}"
+        title="${esc(t.column)} · ${fmtDate(from)} → ${fmtDate(to)}" onclick="openTaskModal('${t.id}')"></div></div>
+      <span class="gantt-date">${fmtDate(to)}</span></div>`}).join('')}</div>`;
 }
-function viewBoardKeepFocus(input){
-  const pos=input.selectionStart;
-  viewBoard().then(()=>{const el=$('.board-tools .search-box input');if(el){el.focus();el.setSelectionRange(pos,pos)}});
+function startBoardPolling(){
+  stopBoardPolling();
+  const tick=async()=>{
+    if(state.view!=='board'||!state.projectId||!state.board)return;
+    try{
+      const d=await api(`/api/projects/${state.projectId}/presence`,{method:'POST'});
+      const presenceChanged=JSON.stringify(d.online.map(u=>u.id))!==JSON.stringify(state.presence.map(u=>u.id));
+      state.presence=d.online;
+      if(d.boardVersion!==(state.board.boardVersion||1)){
+        if($('#overlay')||document.activeElement&&document.activeElement.id==='board-search')return; // don't yank UI mid-edit
+        const fresh=await api('/api/projects/'+state.projectId);
+        state.board=fresh;renderBoard();toast('Board updated by a teammate');
+      }else if(presenceChanged){
+        const stack=$('.presence-stack');
+        if(stack)stack.innerHTML=state.presence.map(m=>`<span class="presence-wrap">${avatar(m,30)}<i class="presence-dot"></i></span>`).join('');
+      }
+    }catch(e){}
+  };
+  tick();
+  state.pollTimer=setInterval(tick,5000);
 }
 function taskCard(t,columns){
   const idx=columns.indexOf(t.column);
-  const overdue=t.dueDate&&t.dueDate<todayStr()&&t.column!=='Done';
+  const overdue=t.dueDate&&t.dueDate<todayStr()&&!t.completedAt;
   const cl=t.checklist||[],clDone=cl.filter(c=>c.done).length;
   const subs=t.subtasks||[],subsDone=subs.filter(x=>x.done).length;
   const atts=t.attachments||[];
-  return `<article class="task-card" style="--pri:${PRI_COLORS[t.priority]}" draggable="true" onclick="if(!suppressCardClick)openTaskModal('${t.id}')"
+  const blockers=(t.dependsOn||[]).map(x=>state.board.tasks.find(y=>y.id===x)).filter(b=>b&&!b.completedAt);
+  const assignees=t.assignees&&t.assignees.length?t.assignees:(t.assignee?[t.assignee]:[]);
+  return `<article class="task-card ${state.selected.has(t.id)?'selected':''}" style="--pri:${PRI_COLORS[t.priority]}" draggable="true"
+    onclick="if(!suppressCardClick)${state.selectMode?`toggleSelect('${t.id}')`:`openTaskModal('${t.id}')`}"
     ondragstart="event.dataTransfer.setData('text/plain','${t.id}');this.classList.add('dragging')"
-    ondragend="this.classList.remove('dragging')">
+    ondragend="this.classList.remove('dragging')"
+    ondragover="event.preventDefault();this.classList.add('drop-target')"
+    ondragleave="this.classList.remove('drop-target')"
+    ondrop="dropOnCard(event,'${t.id}','${esc(t.column)}')">
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-      <span class="drag-handle" data-drag-handle="${t.id}" title="Drag to move (touch friendly)" onclick="event.stopPropagation()">⠿</span>
+      ${state.selectMode?`<input type="checkbox" ${state.selected.has(t.id)?'checked':''} onclick="event.stopPropagation();toggleSelect('${t.id}')">`
+        :`<span class="drag-handle" data-drag-handle="${t.id}" title="Drag to move (touch friendly)" onclick="event.stopPropagation()">⠿</span>`}
       <span class="chip ${t.priority.toLowerCase()}">${ic('flag')} ${esc(t.priority)}</span>
       ${(t.labels||[]).map(l=>`<span class="label-chip">${esc(l)}</span>`).join('')}
+      ${t.recurrence?`<span class="label-chip" title="Repeats ${esc(t.recurrence)}">↻ ${esc(t.recurrence)}</span>`:''}
+      ${blockers.length?`<span class="chip overdue" title="Blocked by ${esc(blockers.map(b=>b.title).join(', '))}">Blocked</span>`:''}
     </div>
     <h5>${esc(t.title)}</h5>
-    ${t.description?`<p>${esc(t.description)}</p>`:''}
+    ${t.description?`<p>${esc(t.description.replace(/[*`#]/g,''))}</p>`:''}
     ${cl.length?`<div class="check-progress">${ic('check')} Checklist ${clDone}/${cl.length}<div class="progress"><i style="width:${clDone/cl.length*100}%"></i></div></div>`:''}
     ${subs.length?`<div class="check-progress">${ic('list')} Subtasks ${subsDone}/${subs.length}<div class="progress"><i style="width:${subsDone/subs.length*100}%"></i></div></div>`:''}
     <div class="task-foot">
-      <span class="assignee-tag">${avatar(t.assignee,26)}${esc(t.assignee?t.assignee.name.split(' ')[0]:'Unassigned')}</span>
+      <span class="assignee-tag"><span class="avatar-stack">${assignees.slice(0,3).map(a=>avatar(a,26)).join('')}</span>${esc(assignees.length?assignees[0].name.split(' ')[0]+(assignees.length>1?' +'+(assignees.length-1):''):'Unassigned')}</span>
       ${atts.length?`<span style="display:inline-flex;gap:4px;align-items:center" title="${atts.length} attachment(s)">${ic('paperclip')} ${atts.length}</span>`:''}
+      ${(t.estimateHours||t.loggedHours)?`<span title="Logged / estimate hours">${ic('clock')} ${t.loggedHours||0}/${t.estimateHours||0}h</span>`:''}
       ${t.dueDate?`<span class="${overdue?'chip overdue':''}" style="display:inline-flex;gap:4px;align-items:center">${ic('cal')} ${fmtDate(t.dueDate)}</span>`:''}
       ${t.comments&&t.comments.length?`<span style="display:inline-flex;gap:4px;align-items:center">${ic('msg')} ${t.comments.length}</span>`:''}
       <span class="spacer"></span>
       <span class="move-btns">
-        ${idx>0?`<button title="Move to ${columns[idx-1]}" onclick="event.stopPropagation();moveTask('${t.id}','${columns[idx-1]}')">‹</button>`:''}
-        ${idx<columns.length-1?`<button title="Move to ${columns[idx+1]}" onclick="event.stopPropagation();moveTask('${t.id}','${columns[idx+1]}')">›</button>`:''}
+        ${idx>0?`<button title="Move to ${esc(columns[idx-1])}" onclick="event.stopPropagation();moveTask('${t.id}','${esc(columns[idx-1])}')">‹</button>`:''}
+        ${idx<columns.length-1?`<button title="Move to ${esc(columns[idx+1])}" onclick="event.stopPropagation();moveTask('${t.id}','${esc(columns[idx+1])}')">›</button>`:''}
       </span>
     </div></article>`;
 }
+function toggleSelect(id){state.selected.has(id)?state.selected.delete(id):state.selected.add(id);renderBoard()}
 let suppressCardClick=false;
 function initTouchDrag(){
   $$('[data-drag-handle]').forEach(handle=>{
@@ -496,6 +603,12 @@ function initTouchDrag(){
       let targetCol=null;
       const move=ev=>{
         ev.preventDefault();const t=ev.touches[0];
+        const boardEl=$('.board');
+        if(boardEl){const br=boardEl.getBoundingClientRect();
+          if(t.clientX<br.left+44)boardEl.scrollLeft-=14;
+          else if(t.clientX>br.right-44)boardEl.scrollLeft+=14;}
+        if(t.clientY<70)window.scrollBy(0,-10);
+        else if(t.clientY>innerHeight-90)window.scrollBy(0,10);
         clone.style.left=(t.clientX-offX)+'px';clone.style.top=(t.clientY-offY)+'px';
         clone.style.display='none';
         const el=document.elementFromPoint(t.clientX,t.clientY);
@@ -518,14 +631,101 @@ function initTouchDrag(){
   });
 }
 async function moveTask(taskId,column){
-  try{await api('/api/tasks/'+taskId,{method:'PATCH',body:{column}});toast(`Moved to ${column}`);viewBoard()}
-  catch(e){toast(e.message)}
+  const t=state.board&&state.board.tasks.find(x=>x.id===taskId);
+  try{const d=await api('/api/tasks/'+taskId,{method:'PATCH',body:{column,version:t?t.version:undefined}});
+    toast(d.spawnedTaskId?`Moved to ${column} — next recurring task created`:`Moved to ${column}`);viewBoard()}
+  catch(e){toast(e.message);viewBoard()}
 }
 function dropTask(e,column){
   e.preventDefault();e.currentTarget.classList.remove('drag-over');
   const taskId=e.dataTransfer.getData('text/plain');
   const t=state.board&&state.board.tasks.find(x=>x.id===taskId);
-  if(taskId&&t&&t.column!==column)moveTask(taskId,column);
+  if(!taskId||!t)return;
+  if(t.column!==column)moveTask(taskId,column);
+  else reorderInColumn(taskId,column,null);
+}
+function dropOnCard(e,targetId,column){
+  e.preventDefault();e.stopPropagation();e.currentTarget.classList.remove('drop-target');
+  const taskId=e.dataTransfer.getData('text/plain');
+  if(!taskId||taskId===targetId)return;
+  reorderInColumn(taskId,column,targetId);
+}
+async function reorderInColumn(taskId,column,beforeId){
+  const colTasks=state.board.tasks.filter(t=>t.column===column&&t.id!==taskId)
+    .sort((a,b)=>(a.position||0)-(b.position||0)).map(t=>t.id);
+  const at=beforeId?colTasks.indexOf(beforeId):colTasks.length;
+  colTasks.splice(at<0?colTasks.length:at,0,taskId);
+  try{await api(`/api/projects/${state.projectId}/tasks/reorder`,{method:'POST',body:{column,orderedIds:colTasks}});
+    viewBoard()}
+  catch(e){toast(e.message);viewBoard()}
+}
+async function bulkAction(action){
+  const body={ids:[...state.selected],action};
+  if(action==='move')body.column=$('#bulk-column').value;
+  if(action==='assign')body.assigneeId=$('#bulk-assignee').value;
+  try{const d=await api(`/api/projects/${state.projectId}/tasks/bulk`,{method:'POST',body});
+    toast(`${d.count} task(s) updated`);state.selected.clear();state.selectMode=false;viewBoard()}
+  catch(e){toast(e.message)}
+}
+async function downloadExport(kind){
+  try{
+    const res=await fetch(`/api/projects/${state.projectId}/export.${kind}`,
+      {headers:{Authorization:'Bearer '+state.token}});
+    if(!res.ok)throw new Error('Export failed.');
+    const blob=await res.blob();
+    if(kind==='html'){window.open(URL.createObjectURL(blob),'_blank');return}
+    const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+    a.download=(state.board.project.name||'flowboard')+'-tasks.csv';a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+    toast('CSV downloaded');
+  }catch(e){toast(e.message)}
+}
+async function addColumn(){
+  const name=prompt('New column name:');if(!name||!name.trim())return;
+  const wip=prompt('WIP limit (0 = no limit):','0');
+  try{await api(`/api/projects/${state.projectId}/columns`,{method:'POST',body:{name:name.trim(),wipLimit:Number(wip)||0}});
+    toast('Column added');viewBoard()}catch(e){toast(e.message)}
+}
+async function editColumn(colId){
+  const col=(state.board.columnDefs||[]).find(c=>c.id===colId);if(!col)return;
+  const name=prompt('Column name:',col.name);if(name===null)return;
+  const wip=prompt('WIP limit (0 = no limit):',String(col.wipLimit||0));if(wip===null)return;
+  try{await api(`/api/projects/${state.projectId}/columns/${colId}`,{method:'PATCH',body:{name:name.trim(),wipLimit:Number(wip)||0}});
+    toast('Column updated');viewBoard()}catch(e){toast(e.message)}
+}
+async function deleteColumn(colId,name){
+  if(!confirm(`Delete column "${name}"? Its tasks move to the first column.`))return;
+  try{await api(`/api/projects/${state.projectId}/columns/${colId}`,{method:'DELETE'});
+    toast('Column deleted');viewBoard()}catch(e){toast(e.message)}
+}
+async function moveColumn(colId,dir){
+  const cols=[...(state.board.columnDefs||[])];
+  const i=cols.findIndex(c=>c.id===colId),j=i+dir;
+  if(i<0||j<0||j>=cols.length)return;
+  [cols[i],cols[j]]=[cols[j],cols[i]];
+  try{await api(`/api/projects/${state.projectId}/columns/reorder`,{method:'POST',body:{order:cols.map(c=>c.id)}});
+    viewBoard()}catch(e){toast(e.message)}
+}
+async function openTrash(){
+  try{
+    const d=await api(`/api/projects/${state.projectId}/trash`);
+    openModal(`${modalHead('Trash',esc(d.note))}
+    ${d.tasks.length?d.tasks.map(t=>`<div class="list-row"><div class="grow"><b>${esc(t.title)}</b>
+      <p>${esc(t.column)} · deleted ${timeAgo(t.deletedAt)}</p></div>
+      <button class="btn ghost sm" onclick="restoreTask('${t.id}')">Restore</button>
+      <button class="btn danger sm" onclick="permanentDeleteTask('${t.id}')">Delete forever</button></div>`).join('')
+      :'<div class="empty"><h3>Trash is empty</h3><p>Deleted tasks wait here for 30 days.</p></div>'}
+    <div class="modal-actions"><button class="btn ghost" onclick="closeModal()">Close</button></div>`,true);
+  }catch(e){toast(e.message)}
+}
+async function restoreTask(id){
+  try{await api(`/api/tasks/${id}/restore`,{method:'POST'});toast('Task restored');closeModal();viewBoard()}
+  catch(e){toast(e.message)}
+}
+async function permanentDeleteTask(id){
+  if(!confirm('Permanently delete this task? This cannot be undone.'))return;
+  try{await api(`/api/tasks/${id}/permanent`,{method:'DELETE'});toast('Deleted forever');openTrash()}
+  catch(e){toast(e.message)}
 }
 async function deleteProject(){
   if(!confirm('Delete this project and all its tasks? This cannot be undone.'))return;
@@ -583,19 +783,17 @@ async function viewAdmin(){
       ${d.byColumn.map(c=>`<div class="bar-row"><span>${c.column}</span>
         <div class="bar-track"><div class="bar-fill" style="width:${c.count/maxCol*100}%;background:${COL_COLORS[c.column]}"></div></div>
         <span>${c.count}</span></div>`).join('')}
-      <h3 style="margin-top:24px">Recent activity</h3><p class="p-sub">Latest events everywhere.</p>
-      ${d.activity.slice(0,5).map(a=>`<div class="list-row">${avatar(a.user,30)}
-        <div class="grow"><p style="font-size:13px;color:var(--ink)">${esc(a.text)}</p><p>${timeAgo(a.createdAt)}</p></div></div>`).join('')}
+      <h3 style="margin-top:24px">Privacy note</h3><p class="p-sub">Admin dashboard shows workspace totals and account management only. To see a board, join that project as a member.</p>
     </div>
   </div>
-  <div class="panel"><h3>All projects</h3><p class="p-sub">Open any board, or remove a project.</p>
-    <div class="table-wrap"><table><tr><th>Project</th><th>Owner</th><th>Members</th><th>Progress</th><th></th></tr>
-    ${d.projects.map(p=>`<tr><td><b>${esc(p.name)}</b><div style="color:var(--ink2);font-size:12px">${esc(p.description||'')}</div></td>
-      <td>${esc(p.owner?p.owner.name:'—')}</td><td>${p.members.length}</td>
+  <div class="panel"><h3>Projects (aggregate)</h3><p class="p-sub">Privacy: admin sees counts only — project names and contents stay with their members.</p>
+    <div class="table-wrap"><table><tr><th>Project</th><th>Members</th><th>Progress</th><th>Created</th><th></th></tr>
+    ${d.projects.map((p,i)=>`<tr><td><b>Project ${i+1}</b></td>
+      <td>${p.memberCount}</td>
       <td style="min-width:130px"><div class="progress"><i style="width:${p.progress}%"></i></div>
         <span style="font-size:12px;color:var(--ink2)">${p.doneCount}/${p.taskCount} · ${p.progress}%</span></td>
-      <td style="white-space:nowrap"><button class="btn ghost sm" onclick="openBoard('${p.id}')">Open board</button>
-      <button class="btn danger sm" onclick="adminDeleteProject('${p.id}','${esc(p.name)}')">Delete</button></td></tr>`).join('')}
+      <td>${p.createdAt?new Date(p.createdAt).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'}):'—'}</td>
+      <td><button class="btn danger sm" onclick="adminDeleteProject('${p.id}','Project ${i+1}')">Delete</button></td></tr>`).join('')}
     </table></div></div>
   <p style="text-align:center;color:var(--ink3);font-size:12.5px;margin-top:34px">FlowBoard Admin · Developed by <b style="color:var(--ink2)">Haris Khan</b></p>`;
 }
@@ -622,9 +820,19 @@ const modalHead=(t,sub='')=>`<div class="modal-head"><div><h3>${t}</h3>${sub?`<p
 
 const PROJECT_COLORS=['#E85D26','#1F6F5B','#B7791F','#33526B','#8C3B2E','#4E6B3A'];
 let pickedColor=PROJECT_COLORS[0];
-function openProjectModal(){
-  pickedColor=PROJECT_COLORS[0];
-  openModal(`${modalHead('New project','Give it a clear name — you can invite the team next.')}
+let pickedTemplate='';
+function openProjectModal(templateKey){
+  pickedColor=PROJECT_COLORS[0];pickedTemplate=templateKey||'';
+  openModal(`${modalHead('New project','Start blank or from a template — you can invite the team next.')}
+  <div class="template-row">
+    ${[['','Blank project','Your own columns: To Do → Done'],
+       ['software-sprint','Software Sprint','Backlog → In Progress → Review → Done'],
+       ['marketing-campaign','Marketing Campaign','Ideas → Creating → Scheduled → Published'],
+       ['personal-goals','Personal Goals','To Do → Doing → Done']]
+      .map(([k,t,d])=>`<button type="button" class="template-card ${pickedTemplate===k?'sel':''}" data-template="${k}"
+        onclick="pickedTemplate='${k}';$$('.template-card').forEach(x=>x.classList.toggle('sel',x.dataset.template===pickedTemplate))">
+        <b>${t}</b><span>${d}</span></button>`).join('')}
+  </div>
   <form id="project-form">
     <div class="field"><label>Project name</label><input name="name" required placeholder="e.g. Website Launch" autofocus></div>
     <div class="field"><label>Description</label><textarea name="description" placeholder="What is this project about? What does done look like?"></textarea></div>
@@ -638,29 +846,40 @@ function openProjectModal(){
   </form>`);
   $('#project-form').onsubmit=async e=>{
     e.preventDefault();const fd=Object.fromEntries(new FormData(e.target));
-    try{const d=await api('/api/projects',{method:'POST',body:{...fd,color:pickedColor}});
+    try{const d=await api('/api/projects',{method:'POST',body:{...fd,color:pickedColor,template:pickedTemplate||undefined}});
       closeModal();toast('Project created');openBoard(d.project.id)}
     catch(err){toast(err.message)}
   };
 }
 async function openMemberModal(){
   const p=state.board.project;
-  const canManage=p.ownerId===state.user.id||state.user.role==='admin';
+  const canManage=p.ownerId===state.user.id;
   let invites=[];
   try{invites=(await api(`/api/projects/${p.id}/invites`)).invites}catch(e){}
   const pending=invites.filter(x=>x.status==='pending');
   openModal(`${modalHead('Members & invites','Add an existing user, or generate an email invite link for someone new.')}
   <div style="margin-bottom:16px">${p.members.map(m=>`<div class="list-row">${avatar(m,34)}
     <div class="grow"><b>${esc(m.name)}</b><p>@${esc(m.username)} · ${esc(m.email)}</p></div>
-    ${m.id===p.ownerId?'<span class="chip high">Owner</span>':(canManage||m.id===state.user.id)?`<button class="btn danger sm" onclick="removeMember('${m.id}')">${m.id===state.user.id&&!canManage?'Leave':'Remove'}</button>`:''}</div>`).join('')}</div>
+    ${m.id===p.ownerId?'<span class="chip high">Owner</span>':`<span class="chip">${esc((p.memberRoles||{})[m.id]||'member')}</span>
+      ${canManage?`<select onchange="changeMemberRole('${m.id}',this.value)" title="Project role" style="border:1px solid var(--line);border-radius:9px;padding:6px;background:var(--card);color:var(--ink)">
+        ${['viewer','commenter','member'].map(r=>`<option value="${r}" ${((p.memberRoles||{})[m.id]||'member')===r?'selected':''}>${r}</option>`).join('')}</select>`:''}
+      ${(canManage||m.id===state.user.id)?`<button class="btn danger sm" onclick="removeMember('${m.id}')">${m.id===state.user.id&&!canManage?'Leave':'Remove'}</button>`:''}`}</div>`).join('')}</div>
   ${canManage?`<form id="member-form"><div class="field"><label>Add existing user (username or email)</label>
     <input name="usernameOrEmail" required placeholder="e.g. ali or ali@example.com"></div>
+    <div class="field"><label>Role</label><select name="role">
+      <option value="member">Member — can edit tasks</option>
+      <option value="commenter">Commenter — can comment only</option>
+      <option value="viewer">Viewer — read only</option></select></div>
     <div class="modal-actions" style="margin-top:0"><button class="btn accent" type="submit">${ic('userPlus')} Add member</button></div></form>
   <div style="border-top:1px solid var(--line);margin-top:22px;padding-top:20px">
     <h3 class="serif" style="font-size:19px">Invite by email</h3>
-    <p style="font-size:13px;color:var(--ink2);margin:5px 0 14px;line-height:1.6">Generate a secure invite link (valid 7 days). Send it by email or WhatsApp — when they sign in or create an account, they join this project automatically. If they already have a FlowBoard account, they also get a notification.</p>
+    <p style="font-size:13px;color:var(--ink2);margin:5px 0 14px;line-height:1.6">FlowBoard emails a secure invite link (valid 7 days) when email is configured; you can also copy and send it yourself. They must sign in with the invited email address to join.</p>
     <form id="invite-form"><div class="field"><label>Email address</label>
       <input name="email" type="email" required placeholder="teammate@example.com"></div>
+      <div class="field"><label>Role</label><select name="role">
+        <option value="member">Member — can edit tasks</option>
+        <option value="commenter">Commenter — can comment only</option>
+        <option value="viewer">Viewer — read only</option></select></div>
       <button class="btn" type="submit">${ic('link')} Generate invite link</button></form>
     <div id="invite-result"></div>`:'<p style="font-size:13px;color:var(--ink2);line-height:1.6">Only the project owner can add members or create invite links.</p>'}
     ${pending.length?`<h4 style="font-size:13px;margin:20px 0 10px;text-transform:uppercase;letter-spacing:.08em;color:var(--ink3)">Pending invites</h4>
@@ -685,7 +904,7 @@ async function openMemberModal(){
       $('#invite-result').innerHTML=`<div class="invite-link-box"><input id="invite-link" readonly value="${esc(link)}">
         <button class="btn accent sm" onclick="copyInvite('${d.invite.code}')">${ic('link')} Copy</button>
         <a class="btn ghost sm" href="${mail}">Send by email</a></div>
-        <p style="font-size:12.5px;color:var(--teal);font-weight:700;margin-top:9px">Invite created for ${esc(fd.email)} — copy the link or open your email app to send it.</p>`;
+        <p style="font-size:12.5px;color:var(--teal);font-weight:700;margin-top:9px">${d.emailSent?`Invite email sent to ${esc(fd.email)}.`:`Invite created for ${esc(fd.email)} — email could not be sent from the server, so copy the link or open your email app.`}</p>`;
       toast('Invite link created');
     }catch(err){toast(err.message)}
   };
@@ -710,17 +929,34 @@ function openTaskModal(taskId,column){
   openModal(`${modalHead(t?'Task details':'New task',esc(p.name))}
   <form id="task-form">
     <div class="field"><label>Title</label><input name="title" required value="${esc(t?t.title:'')}" placeholder="What needs to be done?" autofocus></div>
-    <div class="field"><label>Description</label><textarea name="description" placeholder="Details, links, acceptance criteria…">${esc(t?t.description:'')}</textarea></div>
+    <div class="field"><label>Description <span style="font-weight:600;color:var(--ink3)">(markdown-lite: **bold**, *italic*, \`code\`, [link](https://…))</span></label>
+      <textarea name="description" placeholder="Details, links, acceptance criteria…">${esc(t?t.description:'')}</textarea>
+      ${t&&t.description?`<div class="md-preview">${md(t.description)}</div>`:''}</div>
     <div class="form-row">
       <div class="field"><label>Status</label><select name="column">
         ${board.columns.map(c=>`<option ${((t?t.column:column)===c)?'selected':''}>${c}</option>`).join('')}</select></div>
-      <div class="field"><label>Assignee</label><select name="assigneeId">
-        ${p.members.map(m=>`<option value="${m.id}" ${t&&t.assigneeId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div>
-    </div>
-    <div class="form-row">
       <div class="field"><label>Priority</label><select name="priority">
         ${['High','Medium','Low'].map(x=>`<option ${(t?t.priority:'Medium')===x?'selected':''}>${x}</option>`).join('')}</select></div>
+    </div>
+    <div class="field"><label>Assignees (tick one or more)</label><div class="assignee-picker">
+      ${p.members.map(m=>{const on=t?(t.assigneeIds||[t.assigneeId]).includes(m.id):m.id===state.user.id;
+        return `<label class="assignee-check"><input type="checkbox" name="assigneeIds" value="${m.id}" ${on?'checked':''}>${avatar(m,24)} ${esc(m.name)}</label>`}).join('')}
+    </div></div>
+    <div class="form-row">
+      <div class="field"><label>Start date</label><input name="startDate" type="date" value="${esc(t?t.startDate||'':'')}"></div>
       <div class="field"><label>Due date</label><input name="dueDate" type="date" value="${esc(t?t.dueDate||'':'')}"></div>
+    </div>
+    <div class="form-row">
+      <div class="field"><label>Recurrence</label><select name="recurrence">
+        ${[['','Does not repeat'],['daily','Daily'],['weekly','Weekly'],['monthly','Monthly']]
+          .map(([v,l])=>`<option value="${v}" ${(t?t.recurrence||'':'')===v?'selected':''}>${l}</option>`).join('')}</select></div>
+      <div class="field"><label>Blocked by</label><select name="dependsOn" multiple size="3">
+        ${board.tasks.filter(x=>!t||x.id!==t.id).map(x=>`<option value="${x.id}" ${t&&(t.dependsOn||[]).includes(x.id)?'selected':''}>${esc(x.title)} (${esc(x.column)})</option>`).join('')}
+      </select></div>
+    </div>
+    <div class="form-row">
+      <div class="field"><label>Estimate (hours)</label><input name="estimateHours" type="number" min="0" step="0.5" value="${t?t.estimateHours||0:0}"></div>
+      <div class="field"><label>Logged time (hours)</label><input name="loggedHours" type="number" min="0" step="0.5" value="${t?t.loggedHours||0:0}"></div>
     </div>
     <div class="field"><label>Checklist (one step per line, prefix [x] when done)</label>
       <textarea name="checklist" placeholder="[x] Plan the work&#10;Build / draft&#10;Review & ship">${esc(t?(t.checklist||[]).map(c=>(c.done?'[x] ':'')+c.text).join('\n'):'')}</textarea></div>
@@ -731,7 +967,7 @@ function openTaskModal(taskId,column){
       <button type="button" class="btn ghost sm" onclick="addModalSubtask()">${ic('plus')} Add subtask</button></div></div>
     <div class="field"><label>Attachments (max 8 files, about 3 MB each)</label><div id="attach-list"></div>
       <input type="file" id="attach-input" multiple style="margin-top:8px">
-      <p style="font-size:12px;color:var(--ink3);margin-top:7px">Files are stored with the task in the database and can be downloaded by project members.</p></div>
+      <p style="font-size:12px;color:var(--ink3);margin-top:7px">Files download through a permission-checked link; board payloads carry metadata only, never file bytes.</p></div>
     <div class="modal-actions">
       ${t?`<button type="button" class="btn danger" style="margin-right:auto" onclick="deleteTask('${t.id}')">${ic('trash')} Delete task</button>`:''}
       <button type="button" class="btn ghost" onclick="closeModal()">Cancel</button>
@@ -742,7 +978,7 @@ function openTaskModal(taskId,column){
     <h3 class="serif" style="font-size:19px">Comments (${t.comments.length})</h3>
     <div id="comments">${t.comments.map(c=>commentHtml(c)).join('')||'<p style="color:var(--ink2);font-size:13.5px;padding:10px 0">No comments yet — start the discussion.</p>'}</div>
     <form class="comment-form" id="comment-form">${avatar(state.user,34)}
-      <input name="text" required placeholder="Write a comment…" autocomplete="off">
+      <input name="text" required placeholder="Write a comment… (@username to mention)" autocomplete="off">
       <button class="btn accent sm" type="submit">Post</button></form></div>`:''}`,true);
   renderModalSubtasks();renderModalAttachments();
   $('#attach-input').onchange=e=>addModalAttachments(e.target.files);
@@ -753,6 +989,12 @@ function openTaskModal(taskId,column){
     fd.checklist=String(fd.checklist||'').split('\n').map(line=>{const done=/^\[x\]\s*/i.test(line.trim());
       return {text:line.trim().replace(/^\[x\]\s*/i,'').replace(/^\[ \]\s*/,''),done}}).filter(c=>c.text);
     fd.subtasks=modalSubtasks;fd.attachments=modalAttachments;
+    fd.assigneeIds=[...e.target.querySelectorAll('input[name=assigneeIds]:checked')].map(x=>x.value);
+    if(!fd.assigneeIds.length)fd.assigneeIds=[state.user.id];
+    fd.assigneeId=fd.assigneeIds[0];
+    fd.dependsOn=[...e.target.querySelector('select[name=dependsOn]').selectedOptions].map(x=>x.value);
+    fd.estimateHours=Number(fd.estimateHours)||0;fd.loggedHours=Number(fd.loggedHours)||0;
+    if(t)fd.version=t.version;
     try{
       if(t)await api('/api/tasks/'+t.id,{method:'PATCH',body:fd});
       else await api(`/api/projects/${p.id}/tasks`,{method:'POST',body:fd});
@@ -772,7 +1014,7 @@ function openTaskModal(taskId,column){
   };
 }
 const commentHtml=c=>`<div class="comment">${avatar(c.user,34)}<div><b>${esc(c.user?c.user.name:'Unknown')}</b>
-  <time>${timeAgo(c.createdAt)}</time><p>${esc(c.text)}</p></div></div>`;
+  <time>${timeAgo(c.createdAt)}</time><p>${md(c.text)}</p></div></div>`;
 function renderModalSubtasks(){
   const box=$('#subtask-list');if(!box)return;
   const members=(state.board&&state.board.project.members)||[];
@@ -795,7 +1037,8 @@ function renderModalAttachments(){
   const box=$('#attach-list');if(!box)return;
   box.innerHTML=modalAttachments.length?modalAttachments.map((a,i)=>`<div class="attach-row">
     <span class="ic" style="color:var(--accent)">${ic('paperclip')}</span>
-    <a href="${esc(a.dataUrl)}" download="${esc(a.name)}" rel="noopener" title="Download ${esc(a.name)}">${esc(a.name)}</a>
+    ${a.dataUrl?`<a href="${esc(a.dataUrl)}" download="${esc(a.name)}" rel="noopener">${esc(a.name)}</a>`
+      :`<button type="button" class="attach-link" onclick="downloadAttachment('${a.id}','${esc(a.name)}')" title="Download ${esc(a.name)}">${esc(a.name)}</button>`}
     <small>${fmtSize(a.size||0)}</small>
     <button type="button" class="icon-btn" title="Remove attachment" onclick="modalAttachments.splice(${i},1);renderModalAttachments()">${ic('trash')}</button>
   </div>`).join(''):'<p style="font-size:13px;color:var(--ink3);padding:4px 0">No files attached yet.</p>';
@@ -811,8 +1054,25 @@ async function addModalAttachments(files){
   const input=$('#attach-input');if(input)input.value='';
 }
 async function deleteTask(taskId){
-  if(!confirm('Delete this task and its comments?'))return;
-  try{await api('/api/tasks/'+taskId,{method:'DELETE'});closeModal();toast('Task deleted');viewBoard()}
+  if(!confirm('Move this task to trash? You can restore it for 30 days.'))return;
+  try{await api('/api/tasks/'+taskId,{method:'DELETE'});closeModal();viewBoard();
+    toast('Task moved to trash','Undo',async()=>{
+      try{await api(`/api/tasks/${taskId}/restore`,{method:'POST'});toast('Task restored');viewBoard()}
+      catch(e){toast(e.message)}})}
+  catch(e){toast(e.message)}
+}
+async function downloadAttachment(id,name){
+  try{
+    const res=await fetch('/api/attachments/'+id,{headers:{Authorization:'Bearer '+state.token}});
+    if(!res.ok)throw new Error('Download failed or no access.');
+    const blob=await res.blob();const a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);a.download=name;a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+  }catch(e){toast(e.message)}
+}
+async function changeMemberRole(userId,role){
+  try{await api(`/api/projects/${state.projectId}/members/${userId}`,{method:'PATCH',body:{role}});
+    toast('Role updated to '+role);viewBoard()}
   catch(e){toast(e.message)}
 }
 
@@ -843,8 +1103,51 @@ async function notificationClick(type,projectId,inviteCode){
 function closeDrawer(){const d=$('#drawer');if(d)d.remove()}
 document.addEventListener('keydown',e=>{
   if(e.key==='Escape'){closeModal();closeDrawer()}
-  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&state.user){e.preventDefault();openGlobalSearch()}
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&state.user){e.preventDefault();openGlobalSearch();return}
+  if(!state.user||e.ctrlKey||e.metaKey||e.altKey)return;
+  const tag=(document.activeElement||{}).tagName;
+  if(['INPUT','TEXTAREA','SELECT'].includes(tag)||document.activeElement.isContentEditable)return;
+  if(e.key==='?'){e.preventDefault();openShortcutsHelp()}
+  else if(e.key==='/'){e.preventDefault();
+    const el=$('#board-search')||$('.search-box input');if(el)el.focus();else openGlobalSearch()}
+  else if(e.key.toLowerCase()==='n'){e.preventDefault();
+    if(state.view==='board'&&state.board&&['member','owner'].includes(state.board.myRole))openTaskModal(null,state.board.columns[0]);
+    else openProjectModal()}
 });
+function openShortcutsHelp(){
+  openModal(`${modalHead('Keyboard shortcuts','Work faster on FlowBoard.')}
+  <div class="shortcut-list">
+    ${[['N','New task (on a board) / new project'],['/','Focus search'],['Ctrl + K','Global search'],
+       ['?','This help'],['Esc','Close dialog']]
+      .map(([k,d])=>`<div class="list-row"><span class="kbd big">${k}</span><div class="grow"><p style="color:var(--ink);font-size:14px">${d}</p></div></div>`).join('')}
+  </div>
+  <div class="modal-actions"><button class="btn accent" onclick="closeModal()">Done</button></div>`);
+}
+function templateCardsHtml(){
+  return `<div class="template-row" style="margin-top:18px;text-align:left">
+    ${[['software-sprint','Software Sprint','Backlog → Done, starter tickets included'],
+       ['marketing-campaign','Marketing Campaign','Ideas → Published'],
+       ['personal-goals','Personal Goals','Simple To Do → Doing → Done']]
+      .map(([k,t,d])=>`<button type="button" class="template-card" onclick="openProjectModal('${k}')"><b>${t}</b><span>${d}</span></button>`).join('')}
+  </div>`;
+}
+function onboardingHtml(d){
+  const o=d.onboarding||{};
+  if(localStorage.getItem('fb_onboarding_done'))return '';
+  const steps=[[o.hasProject,'Create your first project (templates make it one click)'],
+    [o.hasTask,'Add a task with an assignee and due date'],
+    [o.hasTeammate,'Invite a teammate by email'],
+    [o.hasDone,'Move a task to Done']];
+  if(steps.every(([done])=>done))return '';
+  const doneCount=steps.filter(([done])=>done).length;
+  return `<div class="panel onboarding"><div style="display:flex;justify-content:space-between;gap:12px;align-items:start">
+    <div><h3>Get started with FlowBoard</h3><p class="p-sub">${doneCount} of ${steps.length} done — a minute to set up your workspace.</p></div>
+    <button class="icon-btn" title="Dismiss" onclick="localStorage.setItem('fb_onboarding_done','1');viewDashboard()">${ic('x')}</button></div>
+    <div class="progress" style="margin:10px 0 14px"><i style="width:${doneCount/steps.length*100}%"></i></div>
+    ${steps.map(([done,label])=>`<div class="onboard-step ${done?'done':''}"><span class="onboard-check">${done?ic('check'):''}</span><span>${label}</span></div>`).join('')}
+    ${!o.hasProject?templateCardsHtml():''}
+  </div>`;
+}
 
 
 /* ================= Calendar ================= */
@@ -861,7 +1164,7 @@ async function viewCalendar(){
   const byDate={};
   d.tasks.forEach(t=>{(byDate[t.dueDate]=byDate[t.dueDate]||[]).push(t)});
   const monthName=base.toLocaleDateString('en-GB',{month:'long',year:'numeric'});
-  const upcoming=d.tasks.filter(t=>t.column!=='Done'&&t.dueDate>=todayStr())
+  const upcoming=d.tasks.filter(t=>!t.completedAt&&t.dueDate>=todayStr())
     .sort((a,b)=>a.dueDate.localeCompare(b.dueDate)).slice(0,8);
   $('#main').innerHTML=`
   ${headHtml('Calendar','Every deadline across your projects, in one view.',
@@ -876,7 +1179,7 @@ async function viewCalendar(){
       const key=`${year}-${String(month+1).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
       const list=byDate[key]||[];
       return `<div class="cal-day ${key===todayStr()?'today':''}"><div class="dnum">${day}</div>
-        ${list.slice(0,3).map(t=>`<button class="cal-task ${t.column==='Done'?'done':''}" style="--pc:${esc(t.projectColor||'#E85D26')}"
+        ${list.slice(0,3).map(t=>`<button class="cal-task ${t.completedAt?'done':''}" style="--pc:${esc(t.projectColor||'#E85D26')}"
           title="${esc(t.title)} · ${esc(t.projectName||'')}" onclick="openBoard('${t.projectId}')">${esc(t.title)}</button>`).join('')}
         ${list.length>3?`<span class="cal-more">+${list.length-3} more</span>`:''}</div>`;
     }).join('')}</div>

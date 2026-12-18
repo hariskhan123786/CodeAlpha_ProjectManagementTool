@@ -26,6 +26,54 @@ const isEmail = v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v || '')) && Strin
 const isDateStr = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) && !isNaN(new Date(v + 'T00:00:00'));
 const isColor = v => /^#[0-9a-fA-F]{6}$/.test(String(v || ''));
 const cleanStr = (v, max) => String(v ?? '').trim().slice(0, max);
+const escHtml = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+/* Dates are handled in Asia/Karachi so "overdue" flips at local midnight, not UTC. */
+const todayKarachi = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi', year:'numeric', month:'2-digit', day:'2-digit' }).format(new Date());
+const ROLES = ['viewer', 'commenter', 'member', 'owner'];
+const defaultColumns = () => COLUMNS.map((name, i) => ({ id: 'col_' + i, name, wipLimit: 0 }));
+const projectColumns = proj => (proj && Array.isArray(proj.columns) && proj.columns.length) ? proj.columns : defaultColumns();
+const roleOf = (proj, uid) => !proj ? null : proj.ownerId === uid ? 'owner'
+  : (proj.memberRoles && ROLES.includes(proj.memberRoles[uid])) ? proj.memberRoles[uid]
+  : (proj.memberIds || []).includes(uid) ? 'member' : null;
+const canEdit = (proj, uid) => ['member', 'owner'].includes(roleOf(proj, uid));
+const canComment = (proj, uid) => ['commenter', 'member', 'owner'].includes(roleOf(proj, uid));
+const isDoneTask = (t, proj) => !!t.completedAt || t.column === 'Done' ||
+  (proj ? projectColumns(proj).slice(-1)[0].name === t.column && !!t.completedAt : false);
+const touchProject = proj => { if (proj) { proj.boardVersion = (proj.boardVersion || 1) + 1; proj.updatedAt = now(); } };
+function nextRecurrenceDate(dateStr, recurrence) {
+  const base = isDateStr(dateStr) ? dateStr : todayKarachi();
+  const d = new Date(base + 'T00:00:00Z');
+  if (recurrence === 'daily') d.setUTCDate(d.getUTCDate() + 1);
+  else if (recurrence === 'weekly') d.setUTCDate(d.getUTCDate() + 7);
+  else if (recurrence === 'monthly') { const day = d.getUTCDate(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + 1); const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate(); d.setUTCDate(Math.min(day, last)); }
+  else return '';
+  return d.toISOString().slice(0, 10);
+}
+const csvCell = v => { const str = String(v ?? ''); return /[",\n]/.test(str) ? '"' + str.replace(/"/g, '""') + '"' : str; };
+function tasksToCsv(tasks, userName) {
+  const head = ['Title','Column','Priority','Assignees','Start date','Due date','Labels','Estimate (h)','Logged (h)','Recurrence','Blocked by','Created','Updated'];
+  const rows = tasks.map(t => [t.title, t.column, t.priority,
+    (t.assigneeIds && t.assigneeIds.length ? t.assigneeIds : [t.assigneeId]).filter(Boolean).map(userName).join('; '),
+    t.startDate || '', t.dueDate || '', (t.labels || []).join('; '), t.estimateHours || 0, t.loggedHours || 0,
+    t.recurrence || '', (t.dependsOn || []).length, String(t.createdAt || '').slice(0, 10), String(t.updatedAt || '').slice(0, 10)]);
+  return [head, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+}
+const TEMPLATES = {
+  'software-sprint': { name: 'Software Sprint', description: 'Two-week sprint board: backlog, build, review, ship.',
+    columns: ['Backlog', 'In Progress', 'Review', 'Done'],
+    tasks: [['Plan sprint & pick tickets','Backlog','High'],['Set up repo & CI','Backlog','Medium'],
+      ['Build core feature','In Progress','High'],['Write tests for new code','In Progress','Medium'],
+      ['Code review & QA pass','Review','High'],['Deploy & write release notes','Review','Medium']] },
+  'marketing-campaign': { name: 'Marketing Campaign', description: 'Campaign from idea to published: content, design, schedule, measure.',
+    columns: ['Ideas', 'Creating', 'Scheduled', 'Published'],
+    tasks: [['Define audience & message','Ideas','High'],['Draft post copy','Creating','Medium'],
+      ['Design visuals','Creating','High'],['Schedule posts','Scheduled','Medium'],
+      ['Engage with comments','Scheduled','Low'],['Measure results & report','Ideas','Medium']] },
+  'personal-goals': { name: 'Personal Goals', description: 'Simple personal board: this week, doing, done — small steps daily.',
+    columns: ['To Do', 'Doing', 'Done'],
+    tasks: [['Write down top 3 goals','To Do','High'],['Block 30 minutes daily','Doing','Medium'],
+      ['Weekly review on Sunday','To Do','Low']] },
+};
 const clientIp = req => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
 /* Best-effort in-memory rate limiting (per serverless instance). */
 const rateBuckets = new Map();
@@ -37,6 +85,7 @@ function rateLimited(key, max, windowMs) {
   if (rateBuckets.size > 5000) for (const [k, v] of rateBuckets) if (!v.some(t => t > cutoff)) rateBuckets.delete(k);
   return hits.length > max;
 }
+const presence = new Map(); // projectId -> Map(userId -> lastSeenMs); best-effort per instance
 const hashToken = t => crypto.createHash('sha256').update(String(t)).digest('hex');
 function createSession(db, userId) {
   const token = crypto.randomBytes(32).toString('hex');
@@ -135,6 +184,10 @@ function ensurePg() {
       await pool.query(`CREATE TABLE IF NOT EXISTS pm_${t} (id TEXT PRIMARY KEY, data JSONB NOT NULL)`);
     await pool.query(`CREATE TABLE IF NOT EXISTS pm_sessions (token TEXT PRIMARY KEY, user_id TEXT NOT NULL)`);
     await pool.query(`ALTER TABLE pm_sessions ADD COLUMN IF NOT EXISTS expires_at TEXT`);
+    // Additive expression indexes for scoped lookups (no data change).
+    for (const [tbl, expr] of [['pm_tasks',"(data->>'projectId')"],['pm_comments',"(data->>'taskId')"],
+        ['pm_notifications',"(data->>'userId')"],['pm_activity',"(data->>'projectId')"],['pm_invites',"(data->>'projectId')"]])
+      await pool.query(`CREATE INDEX IF NOT EXISTS ${tbl}_scope_idx ON ${tbl} (${expr})`).catch(() => {});
     const { rows } = await pool.query('SELECT COUNT(*)::int AS c FROM pm_users');
     if (rows[0].c === 0) await persist(seed());
   })();
@@ -149,7 +202,23 @@ function normalize(db){
       else if(typeof v==='string') norm[hashToken(k)]={userId:v,expiresAt:new Date(Date.now()+SESSION_TTL_MS).toISOString()}; }
     db.sessions=norm; }
   db.users.forEach(u=>{u.settings={accent:'#E85D26',notifications:true,compact:false,theme:'light',deadlineReminders:true,reminderDays:2,...(u.settings||{})}});
-  db.tasks.forEach(t=>{if(!Array.isArray(t.subtasks))t.subtasks=[];if(!Array.isArray(t.attachments))t.attachments=[];if(!Array.isArray(t.checklist))t.checklist=[];if(!Array.isArray(t.labels))t.labels=[]});
+  db.projects.forEach(pr=>{
+    if(!Array.isArray(pr.columns)||!pr.columns.length) pr.columns=defaultColumns();
+    pr.columns=pr.columns.slice(0,12).map((c,i)=>({id:String(c.id||('col_'+i)).slice(0,40),name:String(c.name||COLUMNS[i]||'Column').slice(0,40),wipLimit:Math.max(0,Math.min(999,Number(c.wipLimit)||0))}));
+    if(!pr.memberRoles||typeof pr.memberRoles!=='object') pr.memberRoles={};
+    if(!pr.boardVersion) pr.boardVersion=1;
+  });
+  const posByCol={};
+  db.tasks.forEach(t=>{if(!Array.isArray(t.subtasks))t.subtasks=[];if(!Array.isArray(t.attachments))t.attachments=[];if(!Array.isArray(t.checklist))t.checklist=[];if(!Array.isArray(t.labels))t.labels=[];
+    if(!Array.isArray(t.assigneeIds)||!t.assigneeIds.length) t.assigneeIds=t.assigneeId?[t.assigneeId]:[];
+    if(!Array.isArray(t.dependsOn)) t.dependsOn=[];
+    if(typeof t.position!=='number'){const k=t.projectId+'|'+t.column;posByCol[k]=(posByCol[k]||0)+1000;t.position=posByCol[k];}
+    if(!t.version) t.version=1;
+    if(t.startDate===undefined) t.startDate=''; if(t.recurrence===undefined) t.recurrence='';
+    if(t.estimateHours===undefined) t.estimateHours=0; if(t.loggedHours===undefined) t.loggedHours=0;
+    if(t.deletedAt===undefined) t.deletedAt=null;
+    if(t.column==='Done'&&!t.completedAt) t.completedAt=t.updatedAt||t.createdAt||now();
+  });
   return db;
 }
 function writeJson(db) {
@@ -229,17 +298,21 @@ const publicUser = (u, self = false) => u ? { id: u.id, name: u.name, username: 
   ...(self ? { settings: { accent: '#E85D26', notifications: true, compact: false, theme: 'light', deadlineReminders: true, reminderDays: 2, ...(u.settings || {}) } } : {}), createdAt: u.createdAt } : null;
 function makeViews(db) {
   const userById = uid => db.users.find(u => u.id === uid);
-  const taskView = t => ({ ...t, assignee: publicUser(userById(t.assigneeId)),
+  const attachmentMeta = a => ({ id: a.id, name: a.name, type: a.type, size: a.size,
+    uploadedBy: a.uploadedBy, createdAt: a.createdAt, downloadUrl: '/api/attachments/' + a.id });
+  const taskView = t => ({ ...t, attachments: (t.attachments || []).map(attachmentMeta),
+    assignee: publicUser(userById(t.assigneeId)),
+    assignees: (t.assigneeIds && t.assigneeIds.length ? t.assigneeIds : [t.assigneeId]).map(x => publicUser(userById(x))).filter(Boolean),
     comments: db.comments.filter(c => c.taskId === t.id).map(c => ({ ...c, user: publicUser(userById(c.userId)) })) });
   const projectView = p => {
-    const tasks = db.tasks.filter(t => t.projectId === p.id);
-    const done = tasks.filter(t => t.column === 'Done').length;
-    return { ...p, owner: publicUser(userById(p.ownerId)),
+    const tasks = db.tasks.filter(t => t.projectId === p.id && !t.deletedAt);
+    const done = tasks.filter(t => isDoneTask(t, p)).length;
+    return { ...p, columns: projectColumns(p), owner: publicUser(userById(p.ownerId)),
       members: p.memberIds.map(m => publicUser(userById(m))).filter(Boolean),
       taskCount: tasks.length, doneCount: done,
       progress: tasks.length ? Math.round(done / tasks.length * 100) : 0 };
   };
-  return { userById, taskView, projectView };
+  return { userById, taskView, projectView, attachmentMeta };
 }
 function notify(db, userIds, text, exceptId) {
   [...new Set(userIds)].filter(x => x && x !== exceptId)
@@ -264,6 +337,8 @@ function sanitizeAttachments(list,userId,existing=[]){
   if(!Array.isArray(list)) return [];
   return list.slice(0,8).map(x=>{
     if(!x||typeof x!=='object') return null;
+    const keep=existing.find(a=>a.id===x.id);
+    if(keep && !x.dataUrl) return keep; // metadata-only round-trip keeps stored file
     const m=/^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/]+={0,2})$/.exec(String(x.dataUrl||''));
     if(!m||!ATTACHMENT_TYPES.has(m[1].toLowerCase())||m[2].length>4500000) return null;
     const prev=existing.find(a=>a.id===x.id);
@@ -276,14 +351,13 @@ function sanitizeAttachments(list,userId,existing=[]){
 const sanitizeLabels = list => Array.isArray(list)
   ? [...new Set(list.map(l => cleanStr(l, 30)).filter(Boolean))].slice(0, 4) : [];
 function generateDeadlineReminders(db){
-  const today=new Date(); today.setHours(0,0,0,0);
-  const todayKey=today.toISOString().slice(0,10); let created=0;
+  const todayKey=todayKarachi(); const today=new Date(todayKey+'T00:00:00Z'); const createdList=[];
   for(const task of db.tasks){
-    if(task.column==='Done'||!task.dueDate) continue;
-    const due=new Date(task.dueDate+'T00:00:00'); if(isNaN(due)) continue;
+    const proj0=db.projects.find(p=>p.id===task.projectId); if(task.deletedAt||isDoneTask(task,proj0)||!task.dueDate) continue;
+    const due=new Date(task.dueDate+'T00:00:00Z'); if(isNaN(due)) continue;
     const diff=Math.round((due-today)/864e5);
     const project=db.projects.find(p=>p.id===task.projectId); if(!project) continue;
-    const recipients=task.assigneeId?[task.assigneeId]:project.memberIds;
+    const recipients=(task.assigneeIds&&task.assigneeIds.length)?task.assigneeIds:(task.assigneeId?[task.assigneeId]:project.memberIds);
     for(const uid of recipients){
       const u=db.users.find(x=>x.id===uid); if(!u) continue;
       const st=u.settings||{}; const lead=[0,1,2,3,7].includes(Number(st.reminderDays))?Number(st.reminderDays):2;
@@ -291,12 +365,12 @@ function generateDeadlineReminders(db){
       const key=`deadline:${task.id}:${task.dueDate}:${todayKey}:${uid}`;
       if(db.notifications.some(n=>n.reminderKey===key)) continue;
       const when=diff<0?`${Math.abs(diff)} day${Math.abs(diff)===1?'':'s'} overdue`:diff===0?'due today':diff===1?'due tomorrow':`due in ${diff} days`;
-      db.notifications.unshift({id:id(),userId:uid,type:'deadline',reminderKey:key,projectId:project.id,taskId:task.id,
-        text:`Deadline reminder: "${task.title}" in ${project.name} is ${when} (${task.dueDate}).`,read:false,createdAt:now()});
-      created++;
+      const note={id:id(),userId:uid,type:'deadline',reminderKey:key,projectId:project.id,taskId:task.id,
+        text:`Deadline reminder: "${task.title}" in ${project.name} is ${when} (${task.dueDate}).`,read:false,createdAt:now()};
+      db.notifications.unshift(note); createdList.push(note);
     }
   }
-  return created;
+  return createdList;
 }
 
 
@@ -343,6 +417,19 @@ async function sendResetEmail(to, resetLink) {
   });
   if (!res.ok) throw new Error(`Resend responded ${res.status}`);
 }
+async function sendEmail(to, subject, text) {
+  if (!emailConfigured() || !isEmail(to)) return false;
+  try {
+    const res = await fetch(process.env.RESEND_API_URL || 'https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: process.env.EMAIL_FROM, to: [to], subject, text,
+        html: '<p>' + escHtml(text).replace(/\n/g, '<br>') + '</p>' }),
+    });
+    if (!res.ok) { console.error('Email failed:', res.status); return false; }
+    return true;
+  } catch (e) { console.error('Email failed:', e.message); return false; }
+}
 function pruneResets(db) {
   const cutoff = Date.now() - RESET_TTL_MS;
   db.password_resets = db.password_resets.filter(r => !r.usedAt && new Date(r.expiresAt).getTime() > cutoff);
@@ -380,7 +467,7 @@ function readBody(req) {
 }
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
 
-async function handler(req, res) {
+async function handleRequest(req, res) {
   setSecurityHeaders(req, res);
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   // Vercel rewrites pass the original path via __path (see vercel.json)
@@ -402,7 +489,7 @@ async function handler(req, res) {
 
   try {
     const db = await load();
-    const { userById, taskView, projectView } = makeViews(db);
+    const { userById, taskView, projectView, attachmentMeta } = makeViews(db);
     const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readBody(req) : {};
     if (body === null) return send(res, 400, { error: 'Invalid or too-large request body.' });
     const save = () => persist(db);
@@ -422,7 +509,31 @@ async function handler(req, res) {
     }
 
     if (pathname === '/api/health' || pathname.endsWith('/health'))
-      return send(res, 200, { ok: true, app: 'FlowBoard' });
+      return send(res, 200, { ok: true, app: 'FlowBoard', version: '3.0.0', features: ['custom-columns','presence','export','templates','trash'] });
+    if (pathname === '/api/cron/reminders' && (req.method === 'GET' || req.method === 'POST')) {
+      // Vercel Cron sends Authorization: Bearer $CRON_SECRET when the env var is set.
+      if (process.env.CRON_SECRET) {
+        const given = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+        const a = Buffer.from(given), b = Buffer.from(process.env.CRON_SECRET);
+        if (a.length !== b.length || !crypto.timingSafeEqual(a, b))
+          return send(res, 401, { error: 'Unauthorized.' });
+      } else if (rateLimited(`cron|${clientIp(req)}`, 12, 60 * 60 * 1000)) {
+        return send(res, 429, { error: 'Too many requests.' });
+      }
+      const created = generateDeadlineReminders(db);
+      // Auto-purge trash older than 30 days.
+      const purgeBefore = Date.now() - 30 * 864e5;
+      const beforeCount = db.tasks.length;
+      db.tasks = db.tasks.filter(t => !(t.deletedAt && new Date(t.deletedAt).getTime() < purgeBefore));
+      if (created.length || db.tasks.length !== beforeCount) await save();
+      let emailed = 0;
+      for (const note of created) {
+        const u = db.users.find(x => x.id === note.userId);
+        if (u && await sendEmail(u.email, 'FlowBoard deadline reminder', note.text + '\n\nOpen FlowBoard: ' + appOrigin(req))) emailed++;
+      }
+      return send(res, 200, { ok: true, created: created.length, emailed, purged: beforeCount - db.tasks.length,
+        emailConfigured: emailConfigured() });
+    }
 
     /* ---- Auth ---- */
     if (pathname === '/api/auth/register' && req.method === 'POST') {
@@ -528,16 +639,32 @@ async function handler(req, res) {
     const user = session ? userById(session.userId) : null;
     if (!user) return send(res, 401, { error: 'Login required.' });
     const isAdmin = user.role === 'admin';
-    const canAccess = p => p && (isAdmin || p.memberIds.includes(user.id));
+    const canAccess = p => p && p.memberIds.includes(user.id); // admin sees aggregates only, not contents
 
     if (pathname === '/api/auth/logout' && req.method === 'POST') {
       delete db.sessions[tokenHash]; await save(); return send(res, 200, { ok: true });
     }
     if (pathname === '/api/me' && req.method === 'GET') return send(res, 200, { user: publicUser(user, true) });
+    if (pathname === '/api/templates' && req.method === 'GET')
+      return send(res, 200, { templates: Object.entries(TEMPLATES).map(([key, t]) =>
+        ({ key, name: t.name, description: t.description, columns: t.columns, taskCount: t.tasks.length })) });
+    if (parts[0] === 'api' && parts[1] === 'attachments' && parts[2] && req.method === 'GET') {
+      const ownerTask = db.tasks.find(t => (t.attachments || []).some(a => a.id === parts[2]));
+      const att = ownerTask && ownerTask.attachments.find(a => a.id === parts[2]);
+      const proj = ownerTask && db.projects.find(p => p.id === ownerTask.projectId);
+      if (!att || !canAccess(proj)) return send(res, 404, { error: 'Attachment not found or no access.' });
+      const m = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/]+={0,2})$/.exec(String(att.dataUrl || ''));
+      if (!m || !ATTACHMENT_TYPES.has(m[1].toLowerCase())) return send(res, 404, { error: 'Attachment not found.' });
+      const buf = Buffer.from(m[2], 'base64');
+      res.writeHead(200, { 'Content-Type': m[1].toLowerCase(), 'Content-Length': buf.length,
+        'Content-Disposition': `attachment; filename="${String(att.name).replace(/["\\]/g, '_')}"`,
+        'Cache-Control': 'private, no-store' });
+      return res.end(buf);
+    }
     if (pathname === '/api/users' && req.method === 'GET') {
       // Only people who share a project with you (admin sees everyone).
       const visible = new Set([user.id]);
-      db.projects.forEach(p => { if (isAdmin || p.memberIds.includes(user.id)) p.memberIds.forEach(m => visible.add(m)); });
+      db.projects.forEach(p => { if (p.memberIds.includes(user.id)) p.memberIds.forEach(m => visible.add(m)); });
       return send(res, 200, { users: db.users.filter(u => visible.has(u.id)).map(u => publicUser(u)) });
     }
     if (pathname === '/api/invites/accept' && req.method === 'POST') {
@@ -552,14 +679,16 @@ async function handler(req, res) {
       if(String(user.email).toLowerCase()!==String(invite.email).toLowerCase())
         return send(res,403,{error:'This invite was sent to a different email address. Sign in with the invited email to accept it.'});
       if(!project.memberIds.includes(user.id)) project.memberIds.push(user.id);
+      project.memberRoles=project.memberRoles||{}; if(project.ownerId!==user.id) project.memberRoles[user.id]=invite.role||'member';
+      touchProject(project);
       invite.status='accepted';invite.acceptedBy=user.id;invite.acceptedAt=now();
       logActivity(db,project.id,user.id,`${user.name} joined via invite link.`,'member');
       notify(db,project.memberIds,`${user.name} joined "${project.name}" via invite.`,user.id);
       await save();return send(res,200,{project:projectView(project)});
     }
     if (pathname === '/api/reminders/run' && req.method === 'POST') {
-      const created=generateDeadlineReminders(db); if(created) await save();
-      return send(res,200,{ok:true,created,notifications:db.notifications.filter(n=>n.userId===user.id).slice(0,50)});
+      const created=generateDeadlineReminders(db); if(created.length) await save();
+      return send(res,200,{ok:true,created:created.length,notifications:db.notifications.filter(n=>n.userId===user.id).slice(0,50)});
     }
 
     /* ---- Settings / profile ---- */
@@ -609,25 +738,25 @@ async function handler(req, res) {
     /* ---- Global search + calendar ---- */
     if (pathname === '/api/search' && req.method === 'GET') {
       const q = String(url.searchParams.get('q') || '').toLowerCase().trim().slice(0, 100);
-      const myProjects = db.projects.filter(p => isAdmin || p.memberIds.includes(user.id));
+      const myProjects = db.projects.filter(p => p.memberIds.includes(user.id));
       const myIds = myProjects.map(p => p.id);
       if (!q) return send(res, 200, { projects: [], tasks: [], people: [] });
       return send(res, 200, {
         projects: myProjects.filter(p => p.name.toLowerCase().includes(q) || (p.description || '').toLowerCase().includes(q)).map(projectView),
-        tasks: db.tasks.filter(t => myIds.includes(t.projectId) && (t.title.toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q)))
+        tasks: db.tasks.filter(t => !t.deletedAt && myIds.includes(t.projectId) && (t.title.toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q)))
           .slice(0, 20).map(t => ({ ...taskView(t), projectName: (db.projects.find(p => p.id === t.projectId) || {}).name })),
         people: db.users.filter(u => {
-            const shares = isAdmin || u.id === user.id ||
+            const shares = u.id === user.id ||
               db.projects.some(p => p.memberIds.includes(user.id) && p.memberIds.includes(u.id));
             return shares && (u.name.toLowerCase().includes(q) || u.username.includes(q) || u.email.includes(q));
           }).slice(0, 20).map(u => publicUser(u)),
       });
     }
     if (pathname === '/api/calendar' && req.method === 'GET') {
-      const myProjects = db.projects.filter(p => isAdmin || p.memberIds.includes(user.id));
+      const myProjects = db.projects.filter(p => p.memberIds.includes(user.id));
       const myIds = myProjects.map(p => p.id);
       return send(res, 200, {
-        tasks: db.tasks.filter(t => myIds.includes(t.projectId) && t.dueDate)
+        tasks: db.tasks.filter(t => !t.deletedAt && myIds.includes(t.projectId) && t.dueDate)
           .map(t => ({ ...taskView(t), projectName: (db.projects.find(p => p.id === t.projectId) || {}).name,
             projectColor: (db.projects.find(p => p.id === t.projectId) || {}).color })),
         projects: myProjects.filter(p => p.dueDate).map(projectView),
@@ -636,29 +765,29 @@ async function handler(req, res) {
 
     /* ---- Dashboard ---- */
     if (pathname === '/api/dashboard' && req.method === 'GET') {
-      if(generateDeadlineReminders(db)) await save();
-      const myProjects = db.projects.filter(p => isAdmin || p.memberIds.includes(user.id));
+      if(generateDeadlineReminders(db).length) await save();
+      const myProjects = db.projects.filter(p => p.memberIds.includes(user.id));
       const myProjectIds = myProjects.map(p => p.id);
-      const tasks = db.tasks.filter(t => myProjectIds.includes(t.projectId));
-      const mine = tasks.filter(t => t.assigneeId === user.id);
-      const today = new Date().toISOString().slice(0, 10);
+      const tasks = db.tasks.filter(t => !t.deletedAt && myProjectIds.includes(t.projectId));
+      const mine = tasks.filter(t => (t.assigneeIds || [t.assigneeId]).includes(user.id));
+      const today = todayKarachi();
       return send(res, 200, {
         stats: {
           projects: myProjects.length,
           totalTasks: tasks.length,
-          doneTasks: tasks.filter(t => t.column === 'Done').length,
+          doneTasks: tasks.filter(t => isDoneTask(t, db.projects.find(p => p.id === t.projectId))).length,
           inProgress: tasks.filter(t => t.column === 'In Progress').length,
-          overdue: tasks.filter(t => t.column !== 'Done' && t.dueDate && t.dueDate < today).length,
-          myOpen: mine.filter(t => t.column !== 'Done').length,
-          completion: tasks.length ? Math.round(tasks.filter(t => t.column === 'Done').length / tasks.length * 100) : 0,
+          overdue: tasks.filter(t => !isDoneTask(t, db.projects.find(p => p.id === t.projectId)) && t.dueDate && t.dueDate < today).length,
+          myOpen: mine.filter(t => !isDoneTask(t, db.projects.find(p => p.id === t.projectId))).length,
+          completion: tasks.length ? Math.round(tasks.filter(t => isDoneTask(t, db.projects.find(p => p.id === t.projectId))).length / tasks.length * 100) : 0,
         },
         byColumn: COLUMNS.map(c => ({ column: c, count: tasks.filter(t => t.column === c).length })),
-        byPriority: ['High', 'Medium', 'Low'].map(p => ({ priority: p, count: tasks.filter(t => t.column !== 'Done' && t.priority === p).length })),
+        byPriority: ['High', 'Medium', 'Low'].map(p => ({ priority: p, count: tasks.filter(t => !isDoneTask(t, db.projects.find(pr => pr.id === t.projectId)) && t.priority === p).length })),
         projects: myProjects.map(projectView),
-        myTasks: mine.filter(t => t.column !== 'Done')
+        myTasks: mine.filter(t => !isDoneTask(t, db.projects.find(p => p.id === t.projectId)))
           .sort((a, b) => String(a.dueDate || '9999').localeCompare(String(b.dueDate || '9999')))
           .slice(0, 8).map(t => ({ ...taskView(t), projectName: (db.projects.find(p => p.id === t.projectId) || {}).name })),
-        dueSoon: tasks.filter(t => t.column !== 'Done' && t.dueDate && t.dueDate >= today && t.dueDate <= new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10))
+        dueSoon: tasks.filter(t => !isDoneTask(t, db.projects.find(p => p.id === t.projectId)) && t.dueDate && t.dueDate >= today && t.dueDate <= new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10))
           .sort((a, b) => a.dueDate.localeCompare(b.dueDate)).slice(0, 6)
           .map(t => ({ ...taskView(t), projectName: (db.projects.find(p => p.id === t.projectId) || {}).name })),
         weekActivity: Array.from({ length: 7 }, (_, i) => {
@@ -667,6 +796,9 @@ async function handler(req, res) {
           return { day: d.toLocaleDateString('en-GB', { weekday: 'short' }), date: key,
             count: db.activity.filter(a => myProjectIds.includes(a.projectId) && String(a.createdAt).slice(0, 10) === key).length };
         }),
+        onboarding: { hasProject: myProjects.length > 0, hasTask: tasks.length > 0,
+          hasTeammate: myProjects.some(p => p.memberIds.length > 1),
+          hasDone: tasks.some(t => isDoneTask(t, db.projects.find(p => p.id === t.projectId))) },
         activity: db.activity.filter(a => myProjectIds.includes(a.projectId)).slice(0, 12)
           .map(a => ({ ...a, user: publicUser(userById(a.userId)), projectName: (db.projects.find(p => p.id === a.projectId) || {}).name })),
       });
@@ -674,7 +806,7 @@ async function handler(req, res) {
 
     /* ---- Notifications ---- */
     if (pathname === '/api/notifications' && req.method === 'GET') {
-      if(generateDeadlineReminders(db)) await save();
+      if(generateDeadlineReminders(db).length) await save();
       return send(res, 200, { notifications: db.notifications.filter(n => n.userId === user.id).slice(0, 50) });
     }
     if (pathname === '/api/notifications/read' && req.method === 'POST') {
@@ -691,23 +823,26 @@ async function handler(req, res) {
     if (parts[0] === 'api' && parts[1] === 'admin') {
       if (!isAdmin) return send(res, 403, { error: 'Admin access only.' });
       if (pathname === '/api/admin/overview' && req.method === 'GET') {
-        const today = new Date().toISOString().slice(0, 10);
+        const today = todayKarachi();
         return send(res, 200, {
           storage: pool ? 'PostgreSQL (pm_ tables)' : 'Local JSON file',
           stats: {
-            users: db.users.length, projects: db.projects.length, tasks: db.tasks.length,
-            doneTasks: db.tasks.filter(t => t.column === 'Done').length,
-            overdue: db.tasks.filter(t => t.column !== 'Done' && t.dueDate && t.dueDate < today).length,
+            users: db.users.length, projects: db.projects.length, tasks: db.tasks.filter(t => !t.deletedAt).length,
+            doneTasks: db.tasks.filter(t => !t.deletedAt && isDoneTask(t, db.projects.find(p => p.id === t.projectId))).length,
+            overdue: db.tasks.filter(t => !t.deletedAt && !isDoneTask(t, db.projects.find(p => p.id === t.projectId)) && t.dueDate && t.dueDate < today).length,
             comments: db.comments.length,
           },
-          byColumn: COLUMNS.map(c => ({ column: c, count: db.tasks.filter(t => t.column === c).length })),
+          byColumn: COLUMNS.map(c => ({ column: c, count: db.tasks.filter(t => !t.deletedAt && t.column === c).length })),
           users: db.users.map(u => ({ ...publicUser(u),
             projectCount: db.projects.filter(p => p.memberIds.includes(u.id)).length,
             taskCount: db.tasks.filter(t => t.assigneeId === u.id).length })),
-          projects: db.projects.map(projectView),
-          recentTasks: [...db.tasks].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
-            .slice(0, 10).map(t => ({ ...taskView(t), projectName: (db.projects.find(p => p.id === t.projectId) || {}).name })),
-          activity: db.activity.slice(0, 15).map(a => ({ ...a, user: publicUser(userById(a.userId)) })),
+          // Privacy: aggregates only — no project names, descriptions or task contents.
+          projects: db.projects.map(p => { const ts = db.tasks.filter(t => t.projectId === p.id && !t.deletedAt);
+            return { id: p.id, memberCount: p.memberIds.length, taskCount: ts.length,
+              doneCount: ts.filter(t => isDoneTask(t, p)).length,
+              progress: ts.length ? Math.round(ts.filter(t => isDoneTask(t, p)).length / ts.length * 100) : 0,
+              createdAt: p.createdAt }; }),
+          recentTasks: [], activity: [],
         });
       }
       if (parts[2] === 'users' && parts[3] && req.method === 'DELETE') {
@@ -735,15 +870,26 @@ async function handler(req, res) {
 
     /* ---- Projects ---- */
     if (pathname === '/api/projects' && req.method === 'GET')
-      return send(res, 200, { projects: db.projects.filter(p => isAdmin || p.memberIds.includes(user.id)).map(projectView) });
+      return send(res, 200, { projects: db.projects.filter(p => p.memberIds.includes(user.id)).map(projectView) });
     if (pathname === '/api/projects' && req.method === 'POST') {
-      if (!cleanStr(body.name, 120)) return send(res, 400, { error: 'Project name is required.' });
+      if (!cleanStr(body.name, 120) && !TEMPLATES[body.template]) return send(res, 400, { error: 'Project name is required.' });
       if (body.dueDate && !isDateStr(body.dueDate)) return send(res, 400, { error: 'Due date must be a valid date.' });
-      const project = { id: id(), name: cleanStr(body.name, 120), description: cleanStr(body.description, 2000),
-        ownerId: user.id, memberIds: [user.id], color: isColor(body.color) ? body.color : '#E85D26',
+      const tpl = TEMPLATES[body.template] || null;
+      const project = { id: id(), name: cleanStr(body.name, 120) || (tpl ? tpl.name : ''),
+        description: cleanStr(body.description, 2000) || (tpl ? tpl.description : ''),
+        ownerId: user.id, memberIds: [user.id], memberRoles: { [user.id]: 'owner' },
+        columns: tpl ? tpl.columns.map((name, i) => ({ id: 'col_' + i, name, wipLimit: 0 })) : defaultColumns(),
+        boardVersion: 1,
+        color: isColor(body.color) ? body.color : '#E85D26',
         dueDate: isDateStr(body.dueDate) ? body.dueDate : '', status: ['Active','At risk','On hold','Completed'].includes(body.status) ? body.status : 'Active', createdAt: now() };
       db.projects.push(project);
-      logActivity(db, project.id, user.id, `${user.name} created the project.`);
+      if (tpl) tpl.tasks.forEach(([title, column, priority], i) => db.tasks.push({
+        id: id(), projectId: project.id, title, description: '', column, position: (i + 1) * 1000, version: 1,
+        assigneeId: user.id, assigneeIds: [user.id], priority, startDate: '', dueDate: '', labels: [],
+        subtasks: [], attachments: [], checklist: [], dependsOn: [], recurrence: '',
+        estimateHours: 0, loggedHours: 0, deletedAt: null, completedAt: null,
+        createdBy: user.id, createdAt: now(), updatedAt: now() }));
+      logActivity(db, project.id, user.id, `${user.name} created the project${tpl ? ' from the ' + tpl.name + ' template' : ''}.`);
       await save();
       return send(res, 201, { project: projectView(project) });
     }
@@ -753,12 +899,14 @@ async function handler(req, res) {
       if (!canAccess(project)) return send(res, 404, { error: 'Project not found or no access.' });
 
       if (parts.length === 3 && req.method === 'GET')
-        return send(res, 200, { project: projectView(project), columns: COLUMNS,
-          tasks: db.tasks.filter(t => t.projectId === project.id).map(taskView),
+        return send(res, 200, { project: projectView(project), columns: projectColumns(project).map(c => c.name),
+          columnDefs: projectColumns(project), myRole: roleOf(project, user.id), boardVersion: project.boardVersion || 1,
+          tasks: db.tasks.filter(t => t.projectId === project.id && !t.deletedAt)
+            .sort((a, b) => (a.position || 0) - (b.position || 0)).map(taskView),
           activity: db.activity.filter(a => a.projectId === project.id).slice(0, 100)
             .map(a => ({ ...a, user: publicUser(userById(a.userId)) })) });
       if (parts.length === 3 && req.method === 'PATCH') {
-        if (project.ownerId !== user.id && !isAdmin) return send(res, 403, { error: 'Only the project owner can edit it.' });
+        if (project.ownerId !== user.id) return send(res, 403, { error: 'Only the project owner can edit it.' });
         if (body.name !== undefined) { if (!cleanStr(body.name, 120)) return send(res, 400, { error: 'Project name is required.' }); project.name = cleanStr(body.name, 120); }
         if (body.description !== undefined) project.description = cleanStr(body.description, 2000);
         if (body.color !== undefined) { if (!isColor(body.color)) return send(res, 400, { error: 'Colour must be a hex value like #E85D26.' }); project.color = body.color; }
@@ -767,7 +915,7 @@ async function handler(req, res) {
         await save(); return send(res, 200, { project: projectView(project) });
       }
       if (parts.length === 3 && req.method === 'DELETE') {
-        if (project.ownerId !== user.id && !isAdmin) return send(res, 403, { error: 'Only the project owner can delete it.' });
+        if (project.ownerId !== user.id) return send(res, 403, { error: 'Only the project owner can delete it.' });
         const taskIds = db.tasks.filter(t => t.projectId === project.id).map(t => t.id);
         db.comments = db.comments.filter(c => !taskIds.includes(c.taskId));
         db.tasks = db.tasks.filter(t => t.projectId !== project.id);
@@ -775,6 +923,130 @@ async function handler(req, res) {
         db.invites = db.invites.filter(x => x.projectId !== project.id);
         db.activity = db.activity.filter(a => a.projectId !== project.id);
         await save(); return send(res, 200, { ok: true });
+      }
+      if (parts[3] === 'presence' && req.method === 'POST') {
+        if (!presence.has(project.id)) presence.set(project.id, new Map());
+        const seen = presence.get(project.id); seen.set(user.id, Date.now());
+        for (const [uid, ts] of seen) if (Date.now() - ts > 20000) seen.delete(uid);
+        return send(res, 200, { boardVersion: project.boardVersion || 1,
+          online: [...seen.keys()].map(uid => publicUser(userById(uid))).filter(Boolean) });
+      }
+      if (parts[3] === 'changes' && req.method === 'GET') {
+        const since = Number(url.searchParams.get('since')) || 0;
+        return send(res, 200, { boardVersion: project.boardVersion || 1, changed: (project.boardVersion || 1) !== since });
+      }
+      if (parts[3] === 'export.csv' && req.method === 'GET') {
+        const list = db.tasks.filter(t => t.projectId === project.id && !t.deletedAt)
+          .sort((a, b) => a.column.localeCompare(b.column) || (a.position || 0) - (b.position || 0));
+        const csv = tasksToCsv(list, uid => (userById(uid) || {}).name || '');
+        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="${project.name.replace(/[^a-z0-9]+/gi, '-').slice(0, 60) || 'flowboard'}-tasks.csv"`,
+          'Cache-Control': 'private, no-store' });
+        return res.end('\ufeff' + csv);
+      }
+      if (parts[3] === 'export.html' && req.method === 'GET') {
+        const list = db.tasks.filter(t => t.projectId === project.id && !t.deletedAt)
+          .sort((a, b) => a.column.localeCompare(b.column) || (a.position || 0) - (b.position || 0));
+        const rows = list.map(t => `<tr><td>${escHtml(t.title)}</td><td>${escHtml(t.column)}</td><td>${escHtml(t.priority)}</td>` +
+          `<td>${escHtml((t.assigneeIds || [t.assigneeId]).map(x => (userById(x) || {}).name || '').filter(Boolean).join(', '))}</td>` +
+          `<td>${escHtml(t.startDate || '')}</td><td>${escHtml(t.dueDate || '')}</td><td>${escHtml((t.labels || []).join(', '))}</td></tr>`).join('');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, no-store' });
+        return res.end(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escHtml(project.name)} — FlowBoard export</title>` +
+          `<style>body{font-family:system-ui,sans-serif;margin:32px;color:#1A1712}table{border-collapse:collapse;width:100%}th,td{border:1px solid #ddd;padding:8px;text-align:left;font-size:14px}th{background:#F6F2EA}@media print{button{display:none}}</style></head>` +
+          `<body><h1>${escHtml(project.name)}</h1><p>${list.length} tasks · exported ${todayKarachi()} (Asia/Karachi) · FlowBoard by Haris Khan</p>` +
+          `<button onclick="window.print()">Print / Save as PDF</button><table><tr><th>Title</th><th>Column</th><th>Priority</th><th>Assignees</th><th>Start</th><th>Due</th><th>Labels</th></tr>${rows}</table></body></html>`);
+      }
+      if (parts[3] === 'trash' && req.method === 'GET') {
+        return send(res, 200, { tasks: db.tasks.filter(t => t.projectId === project.id && t.deletedAt)
+          .sort((a, b) => String(b.deletedAt).localeCompare(String(a.deletedAt))).map(taskView),
+          note: 'Trashed tasks are permanently deleted after 30 days.' });
+      }
+      if (parts[3] === 'columns' && req.method === 'POST' && !parts[4]) {
+        if (project.ownerId !== user.id) return send(res, 403, { error: 'Only the project owner can manage columns.' });
+        const name = cleanStr(body.name, 40);
+        if (!name) return send(res, 400, { error: 'Column name is required.' });
+        if (projectColumns(project).some(c => c.name.toLowerCase() === name.toLowerCase()))
+          return send(res, 409, { error: 'A column with that name already exists.' });
+        if (projectColumns(project).length >= 12) return send(res, 400, { error: 'Maximum 12 columns per project.' });
+        project.columns = [...projectColumns(project), { id: id(), name, wipLimit: Math.max(0, Math.min(999, Number(body.wipLimit) || 0)) }];
+        touchProject(project); logActivity(db, project.id, user.id, `${user.name} added column "${name}".`, 'task');
+        await save(); return send(res, 201, { columns: project.columns });
+      }
+      if (parts[3] === 'columns' && parts[4] === 'reorder' && req.method === 'POST') {
+        if (project.ownerId !== user.id) return send(res, 403, { error: 'Only the project owner can manage columns.' });
+        const order = Array.isArray(body.order) ? body.order : [];
+        const cols = projectColumns(project);
+        if (order.length !== cols.length || !order.every(cid => cols.some(c => c.id === cid)))
+          return send(res, 400, { error: 'Invalid column order.' });
+        project.columns = order.map(cid => cols.find(c => c.id === cid));
+        touchProject(project); await save(); return send(res, 200, { columns: project.columns });
+      }
+      if (parts[3] === 'columns' && parts[4] && req.method === 'PATCH') {
+        if (project.ownerId !== user.id) return send(res, 403, { error: 'Only the project owner can manage columns.' });
+        const col = projectColumns(project).find(c => c.id === parts[4]);
+        if (!col) return send(res, 404, { error: 'Column not found.' });
+        if (body.name !== undefined) {
+          const name = cleanStr(body.name, 40);
+          if (!name) return send(res, 400, { error: 'Column name is required.' });
+          if (projectColumns(project).some(c => c.id !== col.id && c.name.toLowerCase() === name.toLowerCase()))
+            return send(res, 409, { error: 'A column with that name already exists.' });
+          db.tasks.filter(t => t.projectId === project.id && t.column === col.name).forEach(t => { t.column = name; });
+          col.name = name;
+        }
+        if (body.wipLimit !== undefined) col.wipLimit = Math.max(0, Math.min(999, Number(body.wipLimit) || 0));
+        project.columns = projectColumns(project);
+        touchProject(project); await save(); return send(res, 200, { columns: project.columns });
+      }
+      if (parts[3] === 'columns' && parts[4] && req.method === 'DELETE') {
+        if (project.ownerId !== user.id) return send(res, 403, { error: 'Only the project owner can manage columns.' });
+        const cols = projectColumns(project);
+        const col = cols.find(c => c.id === parts[4]);
+        if (!col) return send(res, 404, { error: 'Column not found.' });
+        if (cols.length <= 1) return send(res, 400, { error: 'A project needs at least one column.' });
+        const fallback = cols.find(c => c.id !== col.id);
+        db.tasks.filter(t => t.projectId === project.id && t.column === col.name)
+          .forEach(t => { t.column = fallback.name; t.completedAt = null; });
+        project.columns = cols.filter(c => c.id !== col.id);
+        touchProject(project); logActivity(db, project.id, user.id, `${user.name} deleted column "${col.name}" (tasks moved to "${fallback.name}").`, 'task');
+        await save(); return send(res, 200, { columns: project.columns });
+      }
+      if (parts[3] === 'tasks' && parts[4] === 'reorder' && req.method === 'POST') {
+        if (!canEdit(project, user.id)) return send(res, 403, { error: 'Your role in this project is read-only.' });
+        const colName = cleanStr(body.column, 40);
+        const orderedIds = Array.isArray(body.orderedIds) ? body.orderedIds.slice(0, 500) : [];
+        if (!projectColumns(project).some(c => c.name === colName))
+          return send(res, 400, { error: 'Unknown column.' });
+        const lastCol = projectColumns(project).slice(-1)[0].name;
+        orderedIds.forEach((tid, i) => {
+          const t = db.tasks.find(x => x.id === tid && x.projectId === project.id && !x.deletedAt);
+          if (t) { t.column = colName; t.position = (i + 1) * 1000; t.version = (t.version || 1) + 1; t.updatedAt = now();
+            t.completedAt = colName === lastCol ? (t.completedAt || now()) : null; }
+        });
+        touchProject(project); await save();
+        return send(res, 200, { ok: true, boardVersion: project.boardVersion });
+      }
+      if (parts[3] === 'tasks' && parts[4] === 'bulk' && req.method === 'POST') {
+        if (!canEdit(project, user.id)) return send(res, 403, { error: 'Your role in this project is read-only.' });
+        const ids = Array.isArray(body.ids) ? body.ids.slice(0, 200) : [];
+        const targets = db.tasks.filter(t => t.projectId === project.id && !t.deletedAt && ids.includes(t.id));
+        if (!targets.length) return send(res, 400, { error: 'No tasks selected.' });
+        if (body.action === 'move') {
+          if (!projectColumns(project).some(c => c.name === body.column)) return send(res, 400, { error: 'Unknown column.' });
+          const lastCol = projectColumns(project).slice(-1)[0].name;
+          targets.forEach((t, i) => { t.column = body.column; t.position = Date.now() % 100000 + i * 1000;
+            t.completedAt = body.column === lastCol ? (t.completedAt || now()) : null;
+            t.version = (t.version || 1) + 1; t.updatedAt = now(); });
+        } else if (body.action === 'delete') {
+          targets.forEach(t => { t.deletedAt = now(); t.version = (t.version || 1) + 1; });
+        } else if (body.action === 'assign') {
+          if (!project.memberIds.includes(body.assigneeId)) return send(res, 400, { error: 'Assignee must be a project member.' });
+          targets.forEach(t => { t.assigneeId = body.assigneeId; t.assigneeIds = [body.assigneeId];
+            t.version = (t.version || 1) + 1; t.updatedAt = now(); });
+          notify(db, [body.assigneeId], `${user.name} assigned you ${targets.length} task(s) in "${project.name}".`, user.id);
+        } else return send(res, 400, { error: 'Unknown bulk action.' });
+        touchProject(project);
+        logActivity(db, project.id, user.id, `${user.name} bulk-${body.action} ${targets.length} task(s).`, 'task');
+        await save(); return send(res, 200, { ok: true, count: targets.length });
       }
       if (parts[3] === 'activity' && req.method === 'GET') {
         const q=String(url.searchParams.get('q')||'').toLowerCase();
@@ -785,13 +1057,13 @@ async function handler(req, res) {
         return send(res,200,{activity:list.slice(0,100).map(a=>({...a,user:publicUser(userById(a.userId))}))});
       }
       if (parts[3] === 'invites' && req.method === 'GET') {
-        if(project.ownerId!==user.id&&!isAdmin) return send(res,403,{error:'Only the project owner can view invite links.'});
+        if(project.ownerId!==user.id) return send(res,403,{error:'Only the project owner can view invite links.'});
         return send(res,200,{invites:db.invites.filter(x=>x.projectId===project.id)
           .sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)))
           .map(x=>({...x,inviter:publicUser(userById(x.createdBy))}))});
       }
       if (parts[3] === 'invites' && req.method === 'POST') {
-        if(project.ownerId!==user.id&&!isAdmin) return send(res,403,{error:'Only the project owner can create invite links.'});
+        if(project.ownerId!==user.id) return send(res,403,{error:'Only the project owner can create invite links.'});
         const email=String(body.email||'').toLowerCase().trim();
         if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return send(res,400,{error:'Enter a valid email address for the invite.'});
         const existing=db.users.find(u=>u.email===email);
@@ -799,56 +1071,89 @@ async function handler(req, res) {
         const pending=db.invites.filter(x=>x.projectId===project.id&&x.status==='pending'&&new Date(x.expiresAt)>new Date());
         if(pending.length>=20) return send(res,429,{error:'Too many pending invites for this project. Revoke some first.'});
         pending.filter(x=>x.email===email).forEach(x=>{x.status='revoked'});
-        const invite={id:id(),code:crypto.randomBytes(18).toString('hex'),projectId:project.id,email,role:'member',status:'pending',
+        const invite={id:id(),code:crypto.randomBytes(18).toString('hex'),projectId:project.id,email,role:['viewer','commenter','member'].includes(body.role)?body.role:'member',status:'pending',
           createdBy:user.id,createdAt:now(),expiresAt:new Date(Date.now()+7*864e5).toISOString()};
         db.invites.push(invite);
         if(existing) db.notifications.unshift({id:id(),userId:existing.id,type:'invite',inviteCode:invite.code,projectId:project.id,
           text:`${user.name} invited you to join "${project.name}". Open the invite link to accept.`,read:false,createdAt:now()});
         logActivity(db,project.id,user.id,`${user.name} created an invite link for ${email}.`,'member');
         await save();
-        return send(res,201,{invite,link:`${appOrigin(req)}/?invite=${invite.code}`});
+        const link=`${appOrigin(req)}/?invite=${invite.code}`;
+        const emailSent=await sendEmail(email,`Join "${project.name}" on FlowBoard`,
+          `${user.name} invited you to join the project "${project.name}" on FlowBoard as a ${invite.role}.\n\nAccept the invite (valid 7 days, sign in with this email address):\n${link}`);
+        return send(res,201,{invite,link,emailSent,emailConfigured:emailConfigured()});
       }
       if (parts[3] === 'invites' && parts[4] && req.method === 'DELETE') {
-        if(project.ownerId!==user.id&&!isAdmin) return send(res,403,{error:'Only the project owner can revoke invites.'});
+        if(project.ownerId!==user.id) return send(res,403,{error:'Only the project owner can revoke invites.'});
         const invite=db.invites.find(x=>x.id===parts[4]&&x.projectId===project.id);
         if(!invite) return send(res,404,{error:'Invite not found.'});
         invite.status='revoked';await save();return send(res,200,{ok:true});
       }
       if (parts[3] === 'members' && req.method === 'POST') {
-        if (project.ownerId !== user.id && !isAdmin) return send(res, 403, { error: 'Only the project owner can add members.' });
+        if (project.ownerId !== user.id) return send(res, 403, { error: 'Only the project owner can add members.' });
         const key = cleanStr(body.usernameOrEmail, 254).toLowerCase();
         const member = db.users.find(u => u.username === key || u.email === key);
         if (!member) return send(res, 404, { error: 'No registered user with that username or email. Ask them to create an account first.' });
         if (!project.memberIds.includes(member.id)) {
           project.memberIds.push(member.id);
+          project.memberRoles = project.memberRoles || {};
+          project.memberRoles[member.id] = ['viewer','commenter','member'].includes(body.role) ? body.role : 'member';
+          touchProject(project);
           notify(db, [member.id], `${user.name} added you to "${project.name}".`, user.id);
           logActivity(db, project.id, user.id, `${user.name} added ${member.name} to the project.`);
           await save();
         }
         return send(res, 200, { project: projectView(project) });
       }
+      if (parts[3] === 'members' && parts[4] && req.method === 'PATCH') {
+        if (project.ownerId !== user.id) return send(res, 403, { error: 'Only the project owner can change roles.' });
+        if (parts[4] === project.ownerId) return send(res, 400, { error: 'The owner role cannot be changed.' });
+        if (!project.memberIds.includes(parts[4])) return send(res, 404, { error: 'Member not found.' });
+        if (!['viewer','commenter','member'].includes(body.role)) return send(res, 400, { error: 'Role must be viewer, commenter or member.' });
+        project.memberRoles = project.memberRoles || {}; project.memberRoles[parts[4]] = body.role;
+        touchProject(project); await save(); return send(res, 200, { project: projectView(project) });
+      }
       if (parts[3] === 'members' && parts[4] && req.method === 'DELETE') {
         if (parts[4] === project.ownerId) return send(res, 400, { error: 'The project owner cannot be removed.' });
-        if (project.ownerId !== user.id && !isAdmin && parts[4] !== user.id)
+        if (project.ownerId !== user.id && parts[4] !== user.id)
           return send(res, 403, { error: 'Only the project owner can remove members.' });
         project.memberIds = project.memberIds.filter(m => m !== parts[4]);
         logActivity(db, project.id, user.id, parts[4] === user.id ? `${user.name} left the project.` : `${user.name} removed a member from the project.`, 'member');
         await save(); return send(res, 200, { project: projectView(project) });
       }
-      if (parts[3] === 'tasks' && req.method === 'POST') {
+      if (parts[3] === 'tasks' && req.method === 'POST' && !parts[4]) {
+        if (!canEdit(project, user.id)) return send(res, 403, { error: 'Your role in this project is read-only.' });
         if (!cleanStr(body.title, 200)) return send(res, 400, { error: 'Task title is required.' });
         if (body.dueDate && !isDateStr(body.dueDate)) return send(res, 400, { error: 'Due date must be a valid date.' });
+        if (body.startDate && !isDateStr(body.startDate)) return send(res, 400, { error: 'Start date must be a valid date.' });
+        const cols = projectColumns(project);
+        const column = cols.some(c => c.name === body.column) ? body.column : cols[0].name;
+        const assigneeIds = (Array.isArray(body.assigneeIds) ? body.assigneeIds : [body.assigneeId])
+          .filter(x => project.memberIds.includes(x));
+        if (!assigneeIds.length) assigneeIds.push(user.id);
+        const maxPos = Math.max(0, ...db.tasks.filter(t => t.projectId === project.id && t.column === column && !t.deletedAt).map(t => t.position || 0));
         const task = { id: id(), projectId: project.id, title: cleanStr(body.title, 200),
-          description: cleanStr(body.description, 5000),
-          column: COLUMNS.includes(body.column) ? body.column : 'To Do',
-          assigneeId: project.memberIds.includes(body.assigneeId) ? body.assigneeId : user.id,
+          description: cleanStr(body.description, 5000), column, position: maxPos + 1000, version: 1,
+          assigneeId: assigneeIds[0], assigneeIds,
           priority: ['Low', 'Medium', 'High'].includes(body.priority) ? body.priority : 'Medium',
-          dueDate: isDateStr(body.dueDate) ? body.dueDate : '', labels: sanitizeLabels(body.labels), subtasks: sanitizeSubtasks(body.subtasks, project.memberIds), attachments: sanitizeAttachments(body.attachments, user.id), checklist: Array.isArray(body.checklist) ? body.checklist.slice(0, 12).map(c => ({ text: String(c.text || '').slice(0, 120), done: !!c.done })).filter(c => c.text) : [],
+          startDate: isDateStr(body.startDate) ? body.startDate : '',
+          dueDate: isDateStr(body.dueDate) ? body.dueDate : '', labels: sanitizeLabels(body.labels),
+          subtasks: sanitizeSubtasks(body.subtasks, project.memberIds), attachments: sanitizeAttachments(body.attachments, user.id),
+          checklist: Array.isArray(body.checklist) ? body.checklist.slice(0, 12).map(c => ({ text: String(c.text || '').slice(0, 120), done: !!c.done })).filter(c => c.text) : [],
+          dependsOn: Array.isArray(body.dependsOn) ? body.dependsOn.filter(x => db.tasks.some(t => t.id === x && t.projectId === project.id)).slice(0, 10) : [],
+          recurrence: ['daily','weekly','monthly'].includes(body.recurrence) ? body.recurrence : '',
+          estimateHours: Math.max(0, Math.min(10000, Number(body.estimateHours) || 0)),
+          loggedHours: Math.max(0, Math.min(10000, Number(body.loggedHours) || 0)),
+          deletedAt: null, completedAt: column === cols.slice(-1)[0].name ? now() : null,
           createdBy: user.id, createdAt: now(), updatedAt: now() };
         db.tasks.push(task);
-        notify(db, [task.assigneeId], `${user.name} assigned you a task: "${task.title}"`, user.id);
-        logActivity(db, project.id, user.id, `${user.name} created task "${task.title}".`);
+        notify(db, assigneeIds, `${user.name} assigned you a task: "${task.title}"`, user.id);
+        logActivity(db, project.id, user.id, `${user.name} created task "${task.title}".`, 'task');
+        touchProject(project);
         await save();
+        for (const uid of assigneeIds) { if (uid === user.id) continue;
+          const u = userById(uid); if (u) await sendEmail(u.email, `FlowBoard: you were assigned "${task.title}"`,
+            `${user.name} assigned you the task "${task.title}" in "${project.name}".\nOpen FlowBoard: ${appOrigin(req)}`); }
         return send(res, 201, { task: taskView(task) });
       }
     }
@@ -860,52 +1165,116 @@ async function handler(req, res) {
       if (!task || !canAccess(project)) return send(res, 404, { error: 'Task not found or no access.' });
 
       if (parts.length === 3 && req.method === 'PATCH') {
-        const oldColumn = task.column, oldAssignee = task.assigneeId;
+        if (!canEdit(project, user.id)) return send(res, 403, { error: 'Your role in this project is read-only.' });
+        if (task.deletedAt) return send(res, 404, { error: 'Task not found or no access.' });
+        if (body.version !== undefined && Number(body.version) !== (task.version || 1))
+          return send(res, 409, { error: 'This task was changed by someone else. Refresh the board and try again.', task: taskView(task) });
+        const oldColumn = task.column, oldAssignees = [...(task.assigneeIds || [task.assigneeId])];
+        const cols = projectColumns(project), lastCol = cols.slice(-1)[0].name;
         if (body.title !== undefined) { if (!cleanStr(body.title, 200)) return send(res, 400, { error: 'Task title is required.' }); task.title = cleanStr(body.title, 200); }
         if (body.description !== undefined) task.description = cleanStr(body.description, 5000);
         if (body.dueDate !== undefined) { if (body.dueDate && !isDateStr(body.dueDate)) return send(res, 400, { error: 'Due date must be a valid date.' }); task.dueDate = body.dueDate || ''; }
+        if (body.startDate !== undefined) { if (body.startDate && !isDateStr(body.startDate)) return send(res, 400, { error: 'Start date must be a valid date.' }); task.startDate = body.startDate || ''; }
         if (['Low', 'Medium', 'High'].includes(body.priority)) task.priority = body.priority;
         if (Array.isArray(body.labels)) task.labels = sanitizeLabels(body.labels);
         if (Array.isArray(body.subtasks)) task.subtasks = sanitizeSubtasks(body.subtasks, project.memberIds);
         if (Array.isArray(body.attachments)) task.attachments = sanitizeAttachments(body.attachments, user.id, task.attachments || []);
         if (Array.isArray(body.checklist)) task.checklist = body.checklist.slice(0, 12).map(c => ({ text: String(c.text || '').slice(0, 120), done: !!c.done })).filter(c => c.text);
-        if (COLUMNS.includes(body.column)) task.column = body.column;
-        if (body.assigneeId && project.memberIds.includes(body.assigneeId)) task.assigneeId = body.assigneeId;
+        if (Array.isArray(body.dependsOn)) task.dependsOn = body.dependsOn
+          .filter(x => x !== task.id && db.tasks.some(t => t.id === x && t.projectId === project.id && !t.deletedAt)).slice(0, 10);
+        if (body.recurrence !== undefined) task.recurrence = ['daily','weekly','monthly'].includes(body.recurrence) ? body.recurrence : '';
+        if (body.estimateHours !== undefined) task.estimateHours = Math.max(0, Math.min(10000, Number(body.estimateHours) || 0));
+        if (body.loggedHours !== undefined) task.loggedHours = Math.max(0, Math.min(10000, Number(body.loggedHours) || 0));
+        if (Array.isArray(body.assigneeIds)) {
+          const list = body.assigneeIds.filter(x => project.memberIds.includes(x));
+          if (list.length) { task.assigneeIds = list; task.assigneeId = list[0]; }
+        } else if (body.assigneeId && project.memberIds.includes(body.assigneeId)) {
+          task.assigneeId = body.assigneeId; task.assigneeIds = [body.assigneeId];
+        }
+        if (typeof body.position === 'number' && isFinite(body.position)) task.position = body.position;
+        let spawned = null;
+        if (cols.some(c => c.name === body.column) && body.column !== task.column) {
+          if (body.column === lastCol) {
+            const blockers = (task.dependsOn || []).map(x => db.tasks.find(t => t.id === x))
+              .filter(b => b && !b.deletedAt && !isDoneTask(b, project));
+            if (blockers.length) return send(res, 409, { error: `Blocked by: ${blockers.map(b => '"' + b.title + '"').join(', ')}. Finish those first.` });
+          }
+          task.column = body.column;
+          if (body.column === lastCol && oldColumn !== lastCol) {
+            task.completedAt = now();
+            if (task.recurrence) {
+              spawned = { ...JSON.parse(JSON.stringify(task)), id: id(), column: cols[0].name,
+                position: Math.max(0, ...db.tasks.filter(t => t.projectId === project.id && t.column === cols[0].name && !t.deletedAt).map(t => t.position || 0)) + 1000,
+                version: 1, completedAt: null, deletedAt: null, loggedHours: 0,
+                startDate: task.startDate ? nextRecurrenceDate(task.startDate, task.recurrence) : '',
+                dueDate: nextRecurrenceDate(task.dueDate, task.recurrence),
+                checklist: (task.checklist || []).map(c => ({ ...c, done: false })),
+                subtasks: (task.subtasks || []).map(x => ({ ...x, done: false })),
+                createdAt: now(), updatedAt: now() };
+              db.tasks.push(spawned);
+            }
+          } else if (body.column !== lastCol) task.completedAt = null;
+        }
+        task.version = (task.version || 1) + 1;
         task.updatedAt = now();
         if (oldColumn !== task.column) {
-          logActivity(db, project.id, user.id, `${user.name} moved "${task.title}" to ${task.column}.`);
+          logActivity(db, project.id, user.id, `${user.name} moved "${task.title}" to ${task.column}.`, 'task');
           notify(db, project.memberIds, `"${task.title}" is now in ${task.column}.`, user.id);
+          if (spawned) logActivity(db, project.id, user.id, `Recurring task "${task.title}" scheduled again (${task.recurrence}, due ${spawned.dueDate}).`, 'task');
         } else {
-          logActivity(db, project.id, user.id, `${user.name} updated task "${task.title}".`);
+          logActivity(db, project.id, user.id, `${user.name} updated task "${task.title}".`, 'task');
         }
-        if (oldAssignee !== task.assigneeId)
-          notify(db, [task.assigneeId], `${user.name} assigned you a task: "${task.title}"`, user.id);
+        const newAssignees = (task.assigneeIds || []).filter(x => !oldAssignees.includes(x));
+        if (newAssignees.length) notify(db, newAssignees, `${user.name} assigned you a task: "${task.title}"`, user.id);
+        touchProject(project);
         await save();
-        return send(res, 200, { task: taskView(task) });
+        for (const uid of newAssignees) { if (uid === user.id) continue;
+          const u = userById(uid); if (u) await sendEmail(u.email, `FlowBoard: you were assigned "${task.title}"`,
+            `${user.name} assigned you the task "${task.title}" in "${project.name}".\nOpen FlowBoard: ${appOrigin(req)}`); }
+        return send(res, 200, { task: taskView(task), spawnedTaskId: spawned ? spawned.id : null });
       }
       if (parts.length === 3 && req.method === 'DELETE') {
-        if (task.createdBy !== user.id && project.ownerId !== user.id && !isAdmin)
+        if (!canEdit(project, user.id)) return send(res, 403, { error: 'Your role in this project is read-only.' });
+        if (task.createdBy !== user.id && project.ownerId !== user.id)
           return send(res, 403, { error: 'Only the task creator or project owner can delete this task.' });
+        task.deletedAt = now(); task.version = (task.version || 1) + 1;
+        logActivity(db, project.id, user.id, `${user.name} moved task "${task.title}" to trash.`, 'task');
+        touchProject(project);
+        await save(); return send(res, 200, { ok: true, trashed: true });
+      }
+      if (parts[3] === 'restore' && req.method === 'POST') {
+        if (!canEdit(project, user.id)) return send(res, 403, { error: 'Your role in this project is read-only.' });
+        task.deletedAt = null; task.version = (task.version || 1) + 1; task.updatedAt = now();
+        logActivity(db, project.id, user.id, `${user.name} restored task "${task.title}" from trash.`, 'task');
+        touchProject(project);
+        await save(); return send(res, 200, { ok: true, task: taskView(task) });
+      }
+      if (parts[3] === 'permanent' && req.method === 'DELETE') {
+        if (task.createdBy !== user.id && project.ownerId !== user.id)
+          return send(res, 403, { error: 'Only the task creator or project owner can permanently delete this task.' });
         db.comments = db.comments.filter(c => c.taskId !== task.id);
         db.tasks = db.tasks.filter(t => t.id !== task.id);
-        logActivity(db, project.id, user.id, `${user.name} deleted task "${task.title}".`);
+        touchProject(project);
         await save(); return send(res, 200, { ok: true });
       }
       if (parts[3] === 'attachments' && req.method === 'POST') {
+        if (!canEdit(project, user.id)) return send(res, 403, { error: 'Your role in this project is read-only.' });
         const clean=sanitizeAttachments([body],user.id);
         if(!clean.length) return send(res,400,{error:'File is too large or unsupported. Maximum size is about 3 MB.'});
         if((task.attachments||[]).length>=8) return send(res,400,{error:'Maximum 8 attachments per task.'});
         task.attachments=[...(task.attachments||[]),clean[0]];task.updatedAt=now();
         logActivity(db,project.id,user.id,`${user.name} attached "${clean[0].name}" to "${task.title}".`,'task');
-        await save();return send(res,201,{attachment:clean[0],task:taskView(task)});
+        touchProject(project);await save();return send(res,201,{attachment:attachmentMeta(clean[0]),task:taskView(task)});
       }
       if (parts[3] === 'attachments' && parts[4] && req.method === 'DELETE') {
+        if (!canEdit(project, user.id)) return send(res, 403, { error: 'Your role in this project is read-only.' });
         const before=(task.attachments||[]).length;
         task.attachments=(task.attachments||[]).filter(a=>a.id!==parts[4]);
         if(task.attachments.length===before) return send(res,404,{error:'Attachment not found.'});
         task.updatedAt=now();await save();return send(res,200,{ok:true,task:taskView(task)});
       }
       if (parts[3] === 'subtasks' && req.method === 'POST') {
+        if (!canEdit(project, user.id)) return send(res, 403, { error: 'Your role in this project is read-only.' });
         const clean=sanitizeSubtasks([body],project.memberIds);
         if(!clean.length) return send(res,400,{error:'Subtask title is required.'});
         task.subtasks=[...(task.subtasks||[]),clean[0]];task.updatedAt=now();
@@ -913,6 +1282,7 @@ async function handler(req, res) {
         await save();return send(res,201,{subtask:clean[0],task:taskView(task)});
       }
       if (parts[3] === 'subtasks' && parts[4] && req.method === 'PATCH') {
+        if (!canEdit(project, user.id)) return send(res, 403, { error: 'Your role in this project is read-only.' });
         const sub=(task.subtasks||[]).find(x=>x.id===parts[4]);
         if(!sub) return send(res,404,{error:'Subtask not found.'});
         if(body.title!==undefined) sub.title=String(body.title).trim().slice(0,160);
@@ -922,19 +1292,31 @@ async function handler(req, res) {
         task.updatedAt=now();await save();return send(res,200,{subtask:sub,task:taskView(task)});
       }
       if (parts[3] === 'subtasks' && parts[4] && req.method === 'DELETE') {
+        if (!canEdit(project, user.id)) return send(res, 403, { error: 'Your role in this project is read-only.' });
         const before=(task.subtasks||[]).length;
         task.subtasks=(task.subtasks||[]).filter(x=>x.id!==parts[4]);
         if(task.subtasks.length===before) return send(res,404,{error:'Subtask not found.'});
         task.updatedAt=now();await save();return send(res,200,{ok:true,task:taskView(task)});
       }
       if (parts[3] === 'comments' && req.method === 'POST') {
+        if (!canComment(project, user.id)) return send(res, 403, { error: 'Your role in this project cannot comment.' });
         if (!String(body.text || '').trim()) return send(res, 400, { error: 'Comment cannot be empty.' });
         const comment = { id: id(), taskId: task.id, userId: user.id, text: cleanStr(body.text, 2000), createdAt: now() };
         db.comments.push(comment);
-        notify(db, project.memberIds, `${user.name} commented on "${task.title}".`, user.id);
-        logActivity(db, project.id, user.id, `${user.name} commented on "${task.title}".`);
+        const mentionedNames = [...new Set((comment.text.match(/@([a-z0-9_.-]{3,30})/gi) || []).map(x => x.slice(1).toLowerCase()))];
+        const mentioned = db.users.filter(u => project.memberIds.includes(u.id) && mentionedNames.includes(u.username.toLowerCase()));
+        mentioned.forEach(u => { if (u.id !== user.id)
+          db.notifications.unshift({ id: id(), userId: u.id, type: 'mention', projectId: project.id, taskId: task.id,
+            text: `${user.name} mentioned you on "${task.title}": ${comment.text.slice(0, 120)}`, read: false, createdAt: now() }); });
+        notify(db, project.memberIds.filter(x => !mentioned.some(u => u.id === x)),
+          `${user.name} commented on "${task.title}".`, user.id);
+        logActivity(db, project.id, user.id, `${user.name} commented on "${task.title}".`, 'task');
+        touchProject(project);
         await save();
-        return send(res, 201, { comment: { ...comment, user: publicUser(user) } });
+        for (const u of mentioned) { if (u.id === user.id) continue;
+          await sendEmail(u.email, `FlowBoard: ${user.name} mentioned you on "${task.title}"`,
+            `${comment.text}\n\nOpen FlowBoard: ${appOrigin(req)}`); }
+        return send(res, 201, { comment: { ...comment, user: publicUser(user) }, mentions: mentioned.map(u => u.username) });
       }
     }
 
@@ -945,7 +1327,18 @@ async function handler(req, res) {
   }
 }
 
+/* Serialize mutations within this instance so two simultaneous edits cannot
+   load the same snapshot and overwrite each other (lost-update guard).
+   Cross-instance safety additionally comes from task version checks (409). */
+let writeQueue = Promise.resolve();
+function handler(req, res) {
+  if (req.method === 'GET' || req.method === 'HEAD') return handleRequest(req, res);
+  const run = () => handleRequest(req, res).catch(e => { console.error(e); try { send(res, 500, { error: 'Server error. Please try again.' }); } catch {} });
+  writeQueue = writeQueue.then(run, run);
+  return writeQueue;
+}
 if (require.main === module)
   http.createServer(handler).listen(PORT, () => console.log(`FlowBoard running at http://localhost:${PORT} (storage: ${pool ? 'PostgreSQL' : 'local JSON'})`));
 
 module.exports = handler;
+module.exports._test = { tasksToCsv, nextRecurrenceDate, escHtml, todayKarachi, roleOf, TEMPLATES };
