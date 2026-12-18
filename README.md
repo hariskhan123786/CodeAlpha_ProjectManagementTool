@@ -116,3 +116,20 @@ vercel.json        Vercel deployment config (Node server preset)
 ---
 
 Developed by **Haris Khan** · CodeAlpha Full Stack Internship
+
+## Security notes
+
+- Passwords are scrypt-hashed; session tokens are random, stored SHA-256-hashed
+  server-side and expire after 30 days. Changing/resetting a password signs out
+  other sessions.
+- Login, registration, password-reset and invite endpoints are rate-limited.
+- Invite links expire in 7 days, are single-use, and can only be accepted by the
+  invited email address. Only the project owner (or admin) can add/remove members
+  or view/create/revoke invite links.
+- Attachments are restricted to safe file types (images, PDF, text/CSV, Office,
+  ZIP) and validated server-side. Security headers (CSP, frame denial, nosniff,
+  no-referrer, HSTS in production) are sent on every response.
+- Production never seeds demo accounts or a known admin password. On a fresh
+  production database set `ADMIN_PASSWORD` in the environment (otherwise a random
+  admin password is generated — use "Forgot password?" to set one). Set `APP_URL`
+  to the public origin so reset/invite links never depend on request headers.

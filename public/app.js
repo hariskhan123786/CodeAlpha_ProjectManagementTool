@@ -42,7 +42,7 @@ const avColor=name=>AV_COLORS[[...String(name||'?')].reduce((a,c)=>a+c.charCodeA
 const initials=name=>String(name||'?').trim().split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase();
 const avatar=(u,size)=>u?`<span class="avatar" title="${esc(u.name)}" style="background:${avColor(u.name)}${size?`;width:${size}px;height:${size}px;font-size:${Math.round(size*.34)}px`:''}">${esc(initials(u.name))}</span>`:'';
 const logoHtml=`<span class="logo"><span class="logo-mark"><i></i><i></i><i></i></span>FlowBoard</span>`;
-const fmtDate=d=>{if(!d)return'';const t=new Date(d+'T00:00:00');return isNaN(t)?d:t.toLocaleDateString('en-GB',{day:'numeric',month:'short'})};
+const fmtDate=d=>{if(!d)return'';const t=new Date(d+'T00:00:00');return isNaN(t)?esc(d):t.toLocaleDateString('en-GB',{day:'numeric',month:'short'})};
 const timeAgo=iso=>{const s=(Date.now()-new Date(iso))/1e3;if(s<60)return'just now';if(s<3600)return Math.floor(s/60)+'m ago';if(s<86400)return Math.floor(s/3600)+'h ago';return Math.floor(s/86400)+'d ago'};
 const todayStr=()=>new Date().toISOString().slice(0,10);
 let toastTimer;
@@ -645,14 +645,15 @@ function openProjectModal(){
 }
 async function openMemberModal(){
   const p=state.board.project;
+  const canManage=p.ownerId===state.user.id||state.user.role==='admin';
   let invites=[];
   try{invites=(await api(`/api/projects/${p.id}/invites`)).invites}catch(e){}
   const pending=invites.filter(x=>x.status==='pending');
   openModal(`${modalHead('Members & invites','Add an existing user, or generate an email invite link for someone new.')}
   <div style="margin-bottom:16px">${p.members.map(m=>`<div class="list-row">${avatar(m,34)}
     <div class="grow"><b>${esc(m.name)}</b><p>@${esc(m.username)} · ${esc(m.email)}</p></div>
-    ${m.id===p.ownerId?'<span class="chip high">Owner</span>':`<button class="btn danger sm" onclick="removeMember('${m.id}')">Remove</button>`}</div>`).join('')}</div>
-  <form id="member-form"><div class="field"><label>Add existing user (username or email)</label>
+    ${m.id===p.ownerId?'<span class="chip high">Owner</span>':(canManage||m.id===state.user.id)?`<button class="btn danger sm" onclick="removeMember('${m.id}')">${m.id===state.user.id&&!canManage?'Leave':'Remove'}</button>`:''}</div>`).join('')}</div>
+  ${canManage?`<form id="member-form"><div class="field"><label>Add existing user (username or email)</label>
     <input name="usernameOrEmail" required placeholder="e.g. ali or ali@example.com"></div>
     <div class="modal-actions" style="margin-top:0"><button class="btn accent" type="submit">${ic('userPlus')} Add member</button></div></form>
   <div style="border-top:1px solid var(--line);margin-top:22px;padding-top:20px">
@@ -661,7 +662,7 @@ async function openMemberModal(){
     <form id="invite-form"><div class="field"><label>Email address</label>
       <input name="email" type="email" required placeholder="teammate@example.com"></div>
       <button class="btn" type="submit">${ic('link')} Generate invite link</button></form>
-    <div id="invite-result"></div>
+    <div id="invite-result"></div>`:'<p style="font-size:13px;color:var(--ink2);line-height:1.6">Only the project owner can add members or create invite links.</p>'}
     ${pending.length?`<h4 style="font-size:13px;margin:20px 0 10px;text-transform:uppercase;letter-spacing:.08em;color:var(--ink3)">Pending invites</h4>
       ${pending.map(x=>`<div class="list-row"><span class="ic" style="color:var(--accent)">${ic('link')}</span>
         <div class="grow"><b>${esc(x.email)}</b><p>Expires ${new Date(x.expiresAt).toLocaleDateString('en-GB',{day:'numeric',month:'short'})}</p></div>
@@ -669,13 +670,13 @@ async function openMemberModal(){
         <button class="btn danger sm" onclick="revokeInvite('${x.id}')">Revoke</button></div>`).join('')}`:''}
   </div>
   <div class="modal-actions"><button type="button" class="btn ghost" onclick="closeModal()">Done</button></div>`,true);
-  $('#member-form').onsubmit=async e=>{
+  if($('#member-form'))$('#member-form').onsubmit=async e=>{
     e.preventDefault();const fd=Object.fromEntries(new FormData(e.target));
     try{await api(`/api/projects/${p.id}/members`,{method:'POST',body:fd});
       toast('Member added');closeModal();viewBoard()}
     catch(err){toast(err.message)}
   };
-  $('#invite-form').onsubmit=async e=>{
+  if($('#invite-form'))$('#invite-form').onsubmit=async e=>{
     e.preventDefault();const fd=Object.fromEntries(new FormData(e.target));
     try{
       const d=await api(`/api/projects/${p.id}/invites`,{method:'POST',body:fd});
@@ -794,7 +795,7 @@ function renderModalAttachments(){
   const box=$('#attach-list');if(!box)return;
   box.innerHTML=modalAttachments.length?modalAttachments.map((a,i)=>`<div class="attach-row">
     <span class="ic" style="color:var(--accent)">${ic('paperclip')}</span>
-    <a href="${a.dataUrl}" download="${esc(a.name)}" title="Download ${esc(a.name)}">${esc(a.name)}</a>
+    <a href="${esc(a.dataUrl)}" download="${esc(a.name)}" rel="noopener" title="Download ${esc(a.name)}">${esc(a.name)}</a>
     <small>${fmtSize(a.size||0)}</small>
     <button type="button" class="icon-btn" title="Remove attachment" onclick="modalAttachments.splice(${i},1);renderModalAttachments()">${ic('trash')}</button>
   </div>`).join(''):'<p style="font-size:13px;color:var(--ink3);padding:4px 0">No files attached yet.</p>';

@@ -20,6 +20,35 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const DB_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
 const COLUMNS = ['To Do', 'In Progress', 'Review', 'Done'];
 const ADMIN_EMAIL = 'hariskhangamer4@gmail.com';
+const IS_PROD = !!process.env.VERCEL || process.env.NODE_ENV === 'production';
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const isEmail = v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v || '')) && String(v).length <= 254;
+const isDateStr = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) && !isNaN(new Date(v + 'T00:00:00'));
+const isColor = v => /^#[0-9a-fA-F]{6}$/.test(String(v || ''));
+const cleanStr = (v, max) => String(v ?? '').trim().slice(0, max);
+const clientIp = req => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+/* Best-effort in-memory rate limiting (per serverless instance). */
+const rateBuckets = new Map();
+function rateLimited(key, max, windowMs) {
+  const cutoff = Date.now() - windowMs;
+  const hits = (rateBuckets.get(key) || []).filter(t => t > cutoff);
+  hits.push(Date.now());
+  rateBuckets.set(key, hits);
+  if (rateBuckets.size > 5000) for (const [k, v] of rateBuckets) if (!v.some(t => t > cutoff)) rateBuckets.delete(k);
+  return hits.length > max;
+}
+const hashToken = t => crypto.createHash('sha256').update(String(t)).digest('hex');
+function createSession(db, userId) {
+  const token = crypto.randomBytes(32).toString('hex');
+  db.sessions[hashToken(token)] = { userId, expiresAt: new Date(Date.now() + SESSION_TTL_MS).toISOString() };
+  return token;
+}
+function deleteUserSessions(db, userId, exceptHash) {
+  Object.keys(db.sessions).forEach(k => {
+    const v = db.sessions[k];
+    if ((v && v.userId) === userId && k !== exceptHash) delete db.sessions[k];
+  });
+}
 
 const id = () => crypto.randomBytes(8).toString('hex');
 const now = () => new Date().toISOString();
@@ -27,9 +56,12 @@ function hashPassword(pw, salt = crypto.randomBytes(16).toString('hex')) {
   return { salt, hash: crypto.scryptSync(String(pw), salt, 64).toString('hex') };
 }
 function verifyPassword(pw, user) {
+  if (!user || !user.salt || !user.passwordHash) return false;
   const { hash } = hashPassword(pw, user.salt);
-  return crypto.timingSafeEqual(Buffer.from(hash), Buffer.from(user.passwordHash));
+  const a = Buffer.from(hash), b = Buffer.from(String(user.passwordHash));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
+const DUMMY_USER = (() => { const p = hashPassword(crypto.randomBytes(16).toString('hex')); return { salt: p.salt, passwordHash: p.hash }; })();
 const daysFromNow = d => { const t = new Date(); t.setDate(t.getDate() + d); return t.toISOString().slice(0, 10); };
 
 function seed() {
@@ -37,7 +69,12 @@ function seed() {
     const p = hashPassword(pw);
     return { id: uid, name, username, email, role, salt: p.salt, passwordHash: p.hash, createdAt: now() };
   };
-  const admin = mk('u_admin', 'Haris Khan', 'admin', ADMIN_EMAIL, 'velora123', 'admin');
+  // Production never seeds a known password: set ADMIN_PASSWORD in the
+  // environment, otherwise a random one is generated (use forgot-password).
+  const adminPw = process.env.ADMIN_PASSWORD || (IS_PROD ? crypto.randomBytes(18).toString('hex') : 'velora123');
+  if (IS_PROD && !process.env.ADMIN_PASSWORD) console.warn('ADMIN_PASSWORD not set: admin seeded with a random password; use forgot-password to set one.');
+  const admin = mk('u_admin', 'Haris Khan', 'admin', ADMIN_EMAIL, adminPw, 'admin');
+  if (IS_PROD) return { users: [admin], sessions: {}, projects: [], tasks: [], comments: [], notifications: [], invites: [], password_resets: [], activity: [] };
   const haris = mk('u_haris', 'Haris Khan', 'haris', 'haris@demo.com', 'demo1234');
   const ali = mk('u_ali', 'Ali Raza', 'ali', 'ali@demo.com', 'demo1234');
   const sara = mk('u_sara', 'Sara Ahmed', 'sara', 'sara@demo.com', 'demo1234');
@@ -97,6 +134,7 @@ function ensurePg() {
     for (const t of TABLES)
       await pool.query(`CREATE TABLE IF NOT EXISTS pm_${t} (id TEXT PRIMARY KEY, data JSONB NOT NULL)`);
     await pool.query(`CREATE TABLE IF NOT EXISTS pm_sessions (token TEXT PRIMARY KEY, user_id TEXT NOT NULL)`);
+    await pool.query(`ALTER TABLE pm_sessions ADD COLUMN IF NOT EXISTS expires_at TEXT`);
     const { rows } = await pool.query('SELECT COUNT(*)::int AS c FROM pm_users');
     if (rows[0].c === 0) await persist(seed());
   })();
@@ -106,6 +144,10 @@ let jsonFile = DB_FILE;
 function normalize(db){
   for(const t of TABLES) if(!Array.isArray(db[t])) db[t]=[];
   if(!db.sessions||typeof db.sessions!=='object') db.sessions={};
+  { const norm={}; for(const [k,v] of Object.entries(db.sessions)){
+      if(v&&typeof v==='object'&&v.userId) norm[k]={userId:v.userId,expiresAt:v.expiresAt||new Date(Date.now()+SESSION_TTL_MS).toISOString()};
+      else if(typeof v==='string') norm[hashToken(k)]={userId:v,expiresAt:new Date(Date.now()+SESSION_TTL_MS).toISOString()}; }
+    db.sessions=norm; }
   db.users.forEach(u=>{u.settings={accent:'#E85D26',notifications:true,compact:false,theme:'light',deadlineReminders:true,reminderDays:2,...(u.settings||{})}});
   db.tasks.forEach(t=>{if(!Array.isArray(t.subtasks))t.subtasks=[];if(!Array.isArray(t.attachments))t.attachments=[];if(!Array.isArray(t.checklist))t.checklist=[];if(!Array.isArray(t.labels))t.labels=[]});
   return db;
@@ -131,8 +173,8 @@ async function load() {
     const { rows } = await pool.query(`SELECT data FROM pm_${t}`);
     db[t] = rows.map(r => r.data);
   }
-  const { rows } = await pool.query('SELECT token, user_id FROM pm_sessions');
-  rows.forEach(r => { db.sessions[r.token] = r.user_id; });
+  const { rows } = await pool.query('SELECT token, user_id, expires_at FROM pm_sessions');
+  rows.forEach(r => { db.sessions[r.token] = r.expires_at ? { userId: r.user_id, expiresAt: r.expires_at } : r.user_id; });
   // Keep a stable, friendly order
   db.projects.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
   db.tasks.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
@@ -140,7 +182,7 @@ async function load() {
   db.notifications.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   normalize(db);
   db.comments.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
-  db._orig={sessions:{...db.sessions}};
+  db._orig={sessions:Object.fromEntries(Object.entries(db.sessions).map(([k,v])=>[k,JSON.stringify(v)]))};
   for(const t of TABLES){db._orig[t]={};for(const row of db[t])db._orig[t][row.id]=JSON.stringify(row);}
   return db;
 }
@@ -162,9 +204,9 @@ async function persist(db) {
         for (const oldId of Object.keys(db._orig[t]))
           if (!seen.has(oldId)) await client.query(`DELETE FROM pm_${t} WHERE id=$1`, [oldId]);
       }
-      for (const [token, userId] of Object.entries(db.sessions))
-        if (db._orig.sessions[token]!==userId)
-          await client.query('INSERT INTO pm_sessions (token, user_id) VALUES ($1, $2) ON CONFLICT (token) DO UPDATE SET user_id=EXCLUDED.user_id', [token, userId]);
+      for (const [token, sess] of Object.entries(db.sessions))
+        if (db._orig.sessions[token]!==JSON.stringify(sess))
+          await client.query('INSERT INTO pm_sessions (token, user_id, expires_at) VALUES ($1, $2, $3) ON CONFLICT (token) DO UPDATE SET user_id=EXCLUDED.user_id, expires_at=EXCLUDED.expires_at', [token, sess.userId, sess.expiresAt]);
       for (const token of Object.keys(db._orig.sessions))
         if (!(token in db.sessions)) await client.query('DELETE FROM pm_sessions WHERE token=$1', [token]);
     } else {
@@ -174,8 +216,8 @@ async function persist(db) {
           await client.query(`INSERT INTO pm_${t} (id, data) VALUES ($1, $2)`, [row.id, JSON.stringify(row)]);
       }
       await client.query('DELETE FROM pm_sessions');
-      for (const [token, userId] of Object.entries(db.sessions))
-        await client.query('INSERT INTO pm_sessions (token, user_id) VALUES ($1, $2)', [token, userId]);
+      for (const [token, sess] of Object.entries(db.sessions))
+        await client.query('INSERT INTO pm_sessions (token, user_id, expires_at) VALUES ($1, $2, $3)', [token, sess.userId, sess.expiresAt]);
     }
     await client.query('COMMIT');
   } catch (e) { await client.query('ROLLBACK'); throw e; }
@@ -183,7 +225,8 @@ async function persist(db) {
 }
 
 /* ---------------- Views / helpers ---------------- */
-const publicUser = u => u ? { id: u.id, name: u.name, username: u.username, email: u.email, role: u.role || 'member', title: u.title || '', bio: u.bio || '', settings: { accent: '#E85D26', notifications: true, compact: false, theme: 'light', deadlineReminders: true, reminderDays: 2, ...(u.settings || {}) }, createdAt: u.createdAt } : null;
+const publicUser = (u, self = false) => u ? { id: u.id, name: u.name, username: u.username, email: u.email, role: u.role || 'member', title: u.title || '', bio: u.bio || '',
+  ...(self ? { settings: { accent: '#E85D26', notifications: true, compact: false, theme: 'light', deadlineReminders: true, reminderDays: 2, ...(u.settings || {}) } } : {}), createdAt: u.createdAt } : null;
 function makeViews(db) {
   const userById = uid => db.users.find(u => u.id === uid);
   const taskView = t => ({ ...t, assignee: publicUser(userById(t.assigneeId)),
@@ -200,25 +243,38 @@ function makeViews(db) {
 }
 function notify(db, userIds, text, exceptId) {
   [...new Set(userIds)].filter(x => x && x !== exceptId)
-    .forEach(userId => db.notifications.unshift({ id: id(), userId, text, read: false, createdAt: now() }));
+    .forEach(userId => db.notifications.unshift({ id: id(), userId, text: String(text).slice(0, 300), read: false, createdAt: now() }));
+  if (db.notifications.length > 3000) db.notifications.length = 3000;
 }
-const logActivity = (db, projectId, userId, text, type='general') =>
-  db.activity.unshift({ id: id(), projectId, userId, text, type, createdAt: now() });
+const logActivity = (db, projectId, userId, text, type='general') => {
+  db.activity.unshift({ id: id(), projectId, userId, text: String(text).slice(0, 300), type, createdAt: now() });
+  if (db.activity.length > 5000) db.activity.length = 5000;
+};
 function sanitizeSubtasks(list, memberIds=[]){
   if(!Array.isArray(list)) return [];
   return list.slice(0,30).map(x=>({id:String(x.id||id()).slice(0,40),title:String(x.title||x.text||'').trim().slice(0,160),
     done:!!x.done,assigneeId:memberIds.includes(x.assigneeId)?x.assigneeId:'',dueDate:/^\d{4}-\d{2}-\d{2}$/.test(x.dueDate||'')?x.dueDate:''})).filter(x=>x.title);
 }
-function sanitizeAttachments(list,userId){
+const ATTACHMENT_TYPES = new Set(['image/png','image/jpeg','image/gif','image/webp','application/pdf','text/plain','text/csv',
+  'application/zip','application/msword','application/vnd.ms-excel','application/vnd.ms-powerpoint',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation']);
+function sanitizeAttachments(list,userId,existing=[]){
   if(!Array.isArray(list)) return [];
   return list.slice(0,8).map(x=>{
-    const dataUrl=String(x.dataUrl||'');
-    if(!/^data:[a-z0-9.+-]+\/[a-z0-9.+-]+;base64,/i.test(dataUrl)||dataUrl.length>4500000) return null;
-    return {id:String(x.id||id()).slice(0,40),name:String(x.name||'attachment').slice(0,140),
-      type:String(x.type||'application/octet-stream').slice(0,100),size:Math.min(Number(x.size)||Math.round(dataUrl.length*3/4),3400000),
-      dataUrl,uploadedBy:x.uploadedBy||userId,createdAt:x.createdAt||now()};
+    if(!x||typeof x!=='object') return null;
+    const m=/^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/]+={0,2})$/.exec(String(x.dataUrl||''));
+    if(!m||!ATTACHMENT_TYPES.has(m[1].toLowerCase())||m[2].length>4500000) return null;
+    const prev=existing.find(a=>a.id===x.id);
+    return {id:String(x.id||id()).slice(0,40),
+      name:String(x.name||'attachment').replace(/[\\/\u0000-\u001f\u007f]/g,'_').slice(0,140),
+      type:m[1].toLowerCase(),size:Math.round(m[2].length*3/4),
+      dataUrl:String(x.dataUrl),uploadedBy:prev?prev.uploadedBy:userId,createdAt:prev?prev.createdAt:now()};
   }).filter(Boolean);
 }
+const sanitizeLabels = list => Array.isArray(list)
+  ? [...new Set(list.map(l => cleanStr(l, 30)).filter(Boolean))].slice(0, 4) : [];
 function generateDeadlineReminders(db){
   const today=new Date(); today.setHours(0,0,0,0);
   const todayKey=today.toISOString().slice(0,10); let created=0;
@@ -251,7 +307,9 @@ const emailConfigured = () => !!(process.env.RESEND_API_KEY && process.env.EMAIL
 // Dev-only convenience: the raw reset link is returned in the API response
 // ONLY outside Vercel / production, so the flow can be tested locally.
 // In production the link is delivered by email only, never in a response.
-const exposeDevResetLink = () => !process.env.VERCEL && process.env.NODE_ENV !== 'production';
+const exposeDevResetLink = req => !IS_PROD &&
+  (process.env.ALLOW_DEV_RESET_LINK === '1' ||
+   /^(127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/.test(String(req.socket.remoteAddress || '')));
 const forgotAttempts = new Map(); // email+ip -> [timestamps] (best-effort, per instance)
 function forgotRateLimited(key) {
   const cutoff = Date.now() - 15 * 60 * 1000;
@@ -261,9 +319,12 @@ function forgotRateLimited(key) {
   return hits.length > 5;
 }
 function appOrigin(req) {
+  // Prefer configured/platform origins over the Host header (reset-link poisoning).
   if (process.env.APP_URL) return String(process.env.APP_URL).replace(/\/$/, '');
-  const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
-  const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost';
+  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
+  if (process.env.VERCEL_URL) return `https://${process.env.VERCEL_URL}`;
+  const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() === 'https' ? 'https' : 'http';
+  const host = String(req.headers.host || 'localhost').replace(/[^a-zA-Z0-9.:\[\]-]/g, '');
   return `${proto}://${host}`;
 }
 async function sendResetEmail(to, resetLink) {
@@ -287,20 +348,40 @@ function pruneResets(db) {
   db.password_resets = db.password_resets.filter(r => !r.usedAt && new Date(r.expiresAt).getTime() > cutoff);
 }
 
+function setSecurityHeaders(req, res) {
+  res.setHeader('Content-Security-Policy',
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+    "font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; " +
+    "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  if (IS_PROD || String(req.headers['x-forwarded-proto'] || '').includes('https'))
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+}
 function send(res, status, data) {
-  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(data));
 }
 function readBody(req) {
   return new Promise(resolve => {
-    let body = '';
-    req.on('data', c => { body += c; if (body.length > 12e6) req.destroy(); });
-    req.on('end', () => { try { resolve(body ? JSON.parse(body) : {}); } catch { resolve({}); } });
+    let body = '', tooLarge = false;
+    req.on('data', c => { body += c; if (body.length > 12e6) { tooLarge = true; body = ''; } });
+    req.on('end', () => {
+      if (tooLarge) return resolve(null);
+      if (!body) return resolve({});
+      try { const v = JSON.parse(body); resolve(v && typeof v === 'object' && !Array.isArray(v) ? v : null); }
+      catch { resolve(null); }
+    });
+    req.on('error', () => resolve(null));
   });
 }
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
 
 async function handler(req, res) {
+  setSecurityHeaders(req, res);
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   // Vercel rewrites pass the original path via __path (see vercel.json)
   const pathname = url.searchParams.get('__path') || url.pathname;
@@ -309,11 +390,13 @@ async function handler(req, res) {
   if (!pathname.startsWith('/api/')) {
     const file = pathname === '/' ? 'index.html' : pathname.slice(1);
     const filePath = path.join(PUBLIC_DIR, file);
-    if (filePath.startsWith(PUBLIC_DIR) && fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
-      res.writeHead(200, { 'Content-Type': MIME[path.extname(filePath)] || 'application/octet-stream' });
+    if ((filePath === PUBLIC_DIR || filePath.startsWith(PUBLIC_DIR + path.sep)) &&
+        fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(filePath)] || 'application/octet-stream',
+        'Cache-Control': path.extname(filePath) === '.html' ? 'no-cache' : 'public, max-age=3600' });
       return res.end(fs.readFileSync(filePath));
     }
-    res.writeHead(200, { 'Content-Type': MIME['.html'] });
+    res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache' });
     return res.end(fs.readFileSync(path.join(PUBLIC_DIR, 'index.html')));
   }
 
@@ -321,47 +404,58 @@ async function handler(req, res) {
     const db = await load();
     const { userById, taskView, projectView } = makeViews(db);
     const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readBody(req) : {};
+    if (body === null) return send(res, 400, { error: 'Invalid or too-large request body.' });
     const save = () => persist(db);
+    // Prune expired sessions.
+    let pruned = false;
+    for (const [k, v] of Object.entries(db.sessions))
+      if (!v || new Date(v.expiresAt) <= new Date()) { delete db.sessions[k]; pruned = true; }
+    if (pruned && req.method !== 'GET') await save();
 
     // Migration safety: the owner's admin account must always exist with admin role.
-    let adminDirty = false;
-    const existingAdmin = db.users.find(u => u.email === ADMIN_EMAIL);
-    if (!existingAdmin) {
-      const p = hashPassword('velora123');
+    if (!db.users.some(u => u.role === 'admin') && !db.users.some(u => u.email === ADMIN_EMAIL)) {
+      const pw = process.env.ADMIN_PASSWORD || (IS_PROD ? crypto.randomBytes(18).toString('hex') : 'velora123');
+      if (IS_PROD && !process.env.ADMIN_PASSWORD) console.warn('Admin account recreated with a random password; set ADMIN_PASSWORD or use forgot-password.');
+      const p = hashPassword(pw);
       db.users.push({ id: 'u_admin', name: 'Haris Khan', username: 'admin', email: ADMIN_EMAIL, role: 'admin', salt: p.salt, passwordHash: p.hash, createdAt: now() });
-      adminDirty = true;
-    } else if (existingAdmin.role !== 'admin') { existingAdmin.role = 'admin'; adminDirty = true; }
-    if (adminDirty) await save();
+      await save();
+    }
 
     if (pathname === '/api/health' || pathname.endsWith('/health'))
-      return send(res, 200, { ok: true, app: 'FlowBoard', storage: pool ? 'postgres' : 'json-file' });
+      return send(res, 200, { ok: true, app: 'FlowBoard' });
 
     /* ---- Auth ---- */
     if (pathname === '/api/auth/register' && req.method === 'POST') {
-      const { name, username, email, password } = body;
-      if (!name || !username || !email || !password || String(password).length < 6)
-        return send(res, 400, { error: 'Name, username, email and a 6+ character password are required.' });
-      if (db.users.some(u => u.username.toLowerCase() === String(username).toLowerCase() || u.email.toLowerCase() === String(email).toLowerCase()))
+      if (rateLimited(`register|${clientIp(req)}`, 10, 60 * 60 * 1000))
+        return send(res, 429, { error: 'Too many attempts. Please try again later.' });
+      const name = cleanStr(body.name, 80);
+      const username = cleanStr(body.username, 30).toLowerCase();
+      const email = cleanStr(body.email, 254).toLowerCase();
+      const password = String(body.password || '');
+      if (!name || !/^[a-z0-9_.-]{3,30}$/.test(username) || !isEmail(email) || password.length < 6 || password.length > 128)
+        return send(res, 400, { error: 'Name, a valid username (3-30 letters, numbers, _ . -), a valid email and a 6-128 character password are required.' });
+      if (email === ADMIN_EMAIL || db.users.some(u => u.username.toLowerCase() === username || u.email.toLowerCase() === email))
         return send(res, 409, { error: 'That username or email is already registered.' });
       const p = hashPassword(password);
-      const user = { id: id(), name: String(name).trim(), username: String(username).toLowerCase().trim(),
-        email: String(email).toLowerCase().trim(), role: String(email).toLowerCase().trim() === ADMIN_EMAIL ? 'admin' : 'member', title: '', bio: '', settings: { accent: '#E85D26', notifications: true, compact: false, theme: 'light', deadlineReminders: true, reminderDays: 2 }, salt: p.salt, passwordHash: p.hash, createdAt: now() };
+      const user = { id: id(), name, username, email, role: 'member', title: '', bio: '', settings: { accent: '#E85D26', notifications: true, compact: false, theme: 'light', deadlineReminders: true, reminderDays: 2 }, salt: p.salt, passwordHash: p.hash, createdAt: now() };
       db.users.push(user);
-      const token = crypto.randomBytes(24).toString('hex');
-      db.sessions[token] = user.id;
+      const token = createSession(db, user.id);
       await save();
-      return send(res, 201, { token, user: publicUser(user) });
+      return send(res, 201, { token, user: publicUser(user, true) });
     }
     if (pathname === '/api/auth/login' && req.method === 'POST') {
-      const login = String(body.login || '').toLowerCase().trim();
+      const login = cleanStr(body.login, 254).toLowerCase();
+      if (rateLimited(`login|${clientIp(req)}|${login}`, 15, 15 * 60 * 1000) ||
+          rateLimited(`login-ip|${clientIp(req)}`, 60, 15 * 60 * 1000))
+        return send(res, 429, { error: 'Too many login attempts. Please wait a few minutes and try again.' });
       const candidates = db.users.filter(u => u.username === login || u.email === login);
-      const user = candidates.find(u => verifyPassword(String(body.password || ''), u));
+      if (!candidates.length) verifyPassword('dummy', DUMMY_USER); // equalise timing
+      const user = candidates.find(u => verifyPassword(String(body.password || '').slice(0, 128), u));
       if (!user)
         return send(res, 401, { error: 'Incorrect username/email or password.' });
-      const token = crypto.randomBytes(24).toString('hex');
-      db.sessions[token] = user.id;
+      const token = createSession(db, user.id);
       await save();
-      return send(res, 200, { token, user: publicUser(user) });
+      return send(res, 200, { token, user: publicUser(user, true) });
     }
 
 
@@ -370,8 +464,8 @@ async function handler(req, res) {
       const generic = { ok: true, emailConfigured: emailConfigured(),
         message: 'If an account exists for that email, a password reset link has been sent. The link expires in 30 minutes.' };
       const email = String(body.email || '').toLowerCase().trim();
-      const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || forgotRateLimited(`${email}|${ip}`))
+      const ip = clientIp(req);
+      if (!isEmail(email) || forgotRateLimited(`${email}|${ip}`) || rateLimited(`forgot-ip|${ip}`, 20, 15 * 60 * 1000))
         return send(res, 200, generic);
       const account = db.users.find(u => u.email === email);
       if (!account) return send(res, 200, generic);
@@ -389,16 +483,20 @@ async function handler(req, res) {
       } else {
         console.warn('Password reset requested but RESEND_API_KEY / EMAIL_FROM are not configured; no email sent.');
       }
-      return send(res, 200, exposeDevResetLink() ? { ...generic, devResetLink: resetLink } : generic);
+      return send(res, 200, exposeDevResetLink(req) ? { ...generic, devResetLink: resetLink } : generic);
     }
     if (pathname === '/api/auth/reset-password/validate' && req.method === 'POST') {
+      if (rateLimited(`reset-validate|${clientIp(req)}`, 30, 15 * 60 * 1000))
+        return send(res, 429, { error: 'Too many attempts. Please try again later.' });
       const row = db.password_resets.find(r => r.tokenHash === hashResetToken(body.token || ''));
       const valid = !!row && !row.usedAt && new Date(row.expiresAt) > new Date();
       return send(res, 200, { valid });
     }
     if (pathname === '/api/auth/reset-password' && req.method === 'POST') {
+      if (rateLimited(`reset|${clientIp(req)}`, 30, 15 * 60 * 1000))
+        return send(res, 429, { error: 'Too many attempts. Please try again later.' });
       const newPassword = String(body.newPassword || body.password || '');
-      if (newPassword.length < 6)
+      if (newPassword.length < 6 || newPassword.length > 128)
         return send(res, 400, { error: 'New password must be at least 6 characters.' });
       const row = db.password_resets.find(r => r.tokenHash === hashResetToken(body.token || ''));
       if (!row || row.usedAt || new Date(row.expiresAt) <= new Date())
@@ -409,38 +507,50 @@ async function handler(req, res) {
       row.usedAt = now(); // single use
       db.password_resets = db.password_resets.filter(r => r.userId !== account.id || r.id === row.id);
       // Force every existing session to sign in again with the new password.
-      Object.keys(db.sessions).forEach(k => { if (db.sessions[k] === account.id) delete db.sessions[k]; });
+      deleteUserSessions(db, account.id);
       await save();
       return send(res, 200, { ok: true, message: 'Password updated. Sign in with your new password.' });
     }
 
     if (parts[0]==='api' && parts[1]==='invites' && parts[2] && req.method==='GET') {
+      if (rateLimited(`invite-info|${clientIp(req)}`, 60, 15 * 60 * 1000))
+        return send(res, 429, { error: 'Too many attempts. Please try again later.' });
       const invite=db.invites.find(x=>x.code===parts[2]);
       if(!invite) return send(res,404,{error:'Invite not found.'});
       const project=db.projects.find(p=>p.id===invite.projectId);
       const expired=new Date(invite.expiresAt)<new Date();
-      return send(res,200,{invite:{code:invite.code,email:invite.email,status:expired?'expired':invite.status,expiresAt:invite.expiresAt,
+      return send(res,200,{invite:{status:expired?'expired':invite.status,expiresAt:invite.expiresAt,
         projectName:project?project.name:'FlowBoard project',inviter:(userById(invite.createdBy)||{}).name||'A teammate'}});
     }
-    const token = (req.headers.authorization || '').replace('Bearer ', '');
-    const user = userById(db.sessions[token]);
+    const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    const tokenHash = token ? hashToken(token) : '';
+    const session = tokenHash ? db.sessions[tokenHash] : null;
+    const user = session ? userById(session.userId) : null;
     if (!user) return send(res, 401, { error: 'Login required.' });
     const isAdmin = user.role === 'admin';
     const canAccess = p => p && (isAdmin || p.memberIds.includes(user.id));
 
     if (pathname === '/api/auth/logout' && req.method === 'POST') {
-      delete db.sessions[token]; await save(); return send(res, 200, { ok: true });
+      delete db.sessions[tokenHash]; await save(); return send(res, 200, { ok: true });
     }
-    if (pathname === '/api/me' && req.method === 'GET') return send(res, 200, { user: publicUser(user) });
-    if (pathname === '/api/users' && req.method === 'GET')
-      return send(res, 200, { users: db.users.map(publicUser) });
+    if (pathname === '/api/me' && req.method === 'GET') return send(res, 200, { user: publicUser(user, true) });
+    if (pathname === '/api/users' && req.method === 'GET') {
+      // Only people who share a project with you (admin sees everyone).
+      const visible = new Set([user.id]);
+      db.projects.forEach(p => { if (isAdmin || p.memberIds.includes(user.id)) p.memberIds.forEach(m => visible.add(m)); });
+      return send(res, 200, { users: db.users.filter(u => visible.has(u.id)).map(u => publicUser(u)) });
+    }
     if (pathname === '/api/invites/accept' && req.method === 'POST') {
+      if (rateLimited(`invite-accept|${user.id}|${clientIp(req)}`, 20, 15 * 60 * 1000))
+        return send(res, 429, { error: 'Too many attempts. Please try again later.' });
       const invite=db.invites.find(x=>x.code===String(body.code||''));
       if(!invite) return send(res,404,{error:'Invite not found.'});
       if(invite.status!=='pending') return send(res,409,{error:'This invite has already been used or revoked.'});
       if(new Date(invite.expiresAt)<new Date()){invite.status='expired';await save();return send(res,410,{error:'This invite has expired. Ask for a new link.'});}
       const project=db.projects.find(p=>p.id===invite.projectId);
       if(!project) return send(res,404,{error:'Project no longer exists.'});
+      if(String(user.email).toLowerCase()!==String(invite.email).toLowerCase())
+        return send(res,403,{error:'This invite was sent to a different email address. Sign in with the invited email to accept it.'});
       if(!project.memberIds.includes(user.id)) project.memberIds.push(user.id);
       invite.status='accepted';invite.acceptedBy=user.id;invite.acceptedAt=now();
       logActivity(db,project.id,user.id,`${user.name} joined via invite link.`,'member');
@@ -454,10 +564,16 @@ async function handler(req, res) {
 
     /* ---- Settings / profile ---- */
     if (pathname === '/api/me' && req.method === 'PATCH') {
-      const name = String(body.name || '').trim();
-      const username = String(body.username || '').toLowerCase().trim();
-      const email = String(body.email || '').toLowerCase().trim();
+      const name = cleanStr(body.name, 80);
+      const username = cleanStr(body.username, 30).toLowerCase();
+      const email = cleanStr(body.email, 254).toLowerCase();
       if (!name || !username || !email) return send(res, 400, { error: 'Name, username and email are required.' });
+      if (username !== user.username && !/^[a-z0-9_.-]{3,30}$/.test(username))
+        return send(res, 400, { error: 'Username must be 3-30 letters, numbers, _ . or -.' });
+      if (email !== user.email && !isEmail(email))
+        return send(res, 400, { error: 'Enter a valid email address.' });
+      if (email === ADMIN_EMAIL && user.id !== 'u_admin')
+        return send(res, 409, { error: 'That username or email is already in use.' });
       if (db.users.some(u => u.id !== user.id &&
           ((username !== user.username && u.username === username) || (email !== user.email && u.email === email))))
         return send(res, 409, { error: 'That username or email is already in use.' });
@@ -470,28 +586,29 @@ async function handler(req, res) {
           theme: body.settings.theme==='dark'?'dark':'light',
           deadlineReminders: body.settings.deadlineReminders !== false,
           reminderDays: [0,1,2,3,7].includes(Number(body.settings.reminderDays))?Number(body.settings.reminderDays):2 };
-      await save(); return send(res, 200, { user: publicUser(user) });
+      await save(); return send(res, 200, { user: publicUser(user, true) });
     }
     if (pathname === '/api/me/password' && req.method === 'POST') {
       if (!verifyPassword(String(body.currentPassword || ''), user))
         return send(res, 401, { error: 'Current password is incorrect.' });
-      if (String(body.newPassword || '').length < 6)
-        return send(res, 400, { error: 'New password must be at least 6 characters.' });
+      if (String(body.newPassword || '').length < 6 || String(body.newPassword || '').length > 128)
+        return send(res, 400, { error: 'New password must be 6-128 characters.' });
       const p = hashPassword(body.newPassword); user.salt = p.salt; user.passwordHash = p.hash;
       db.password_resets = db.password_resets.filter(r => r.userId !== user.id);
+      deleteUserSessions(db, user.id, tokenHash); // sign out other devices
       await save(); return send(res, 200, { ok: true });
     }
     if (pathname === '/api/me' && req.method === 'DELETE') {
       if (isAdmin) return send(res, 400, { error: 'The admin account cannot be deleted.' });
       db.users = db.users.filter(u => u.id !== user.id);
       db.projects.forEach(p => { p.memberIds = p.memberIds.filter(m => m !== user.id); });
-      Object.keys(db.sessions).forEach(k => { if (db.sessions[k] === user.id) delete db.sessions[k]; });
+      deleteUserSessions(db, user.id);
       await save(); return send(res, 200, { ok: true });
     }
 
     /* ---- Global search + calendar ---- */
     if (pathname === '/api/search' && req.method === 'GET') {
-      const q = String(url.searchParams.get('q') || '').toLowerCase().trim();
+      const q = String(url.searchParams.get('q') || '').toLowerCase().trim().slice(0, 100);
       const myProjects = db.projects.filter(p => isAdmin || p.memberIds.includes(user.id));
       const myIds = myProjects.map(p => p.id);
       if (!q) return send(res, 200, { projects: [], tasks: [], people: [] });
@@ -499,7 +616,11 @@ async function handler(req, res) {
         projects: myProjects.filter(p => p.name.toLowerCase().includes(q) || (p.description || '').toLowerCase().includes(q)).map(projectView),
         tasks: db.tasks.filter(t => myIds.includes(t.projectId) && (t.title.toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q)))
           .slice(0, 20).map(t => ({ ...taskView(t), projectName: (db.projects.find(p => p.id === t.projectId) || {}).name })),
-        people: db.users.filter(u => u.name.toLowerCase().includes(q) || u.username.includes(q) || u.email.includes(q)).map(publicUser),
+        people: db.users.filter(u => {
+            const shares = isAdmin || u.id === user.id ||
+              db.projects.some(p => p.memberIds.includes(user.id) && p.memberIds.includes(u.id));
+            return shares && (u.name.toLowerCase().includes(q) || u.username.includes(q) || u.email.includes(q));
+          }).slice(0, 20).map(u => publicUser(u)),
       });
     }
     if (pathname === '/api/calendar' && req.method === 'GET') {
@@ -595,7 +716,7 @@ async function handler(req, res) {
         if (target.role === 'admin') return send(res, 400, { error: 'The admin account cannot be deleted.' });
         db.users = db.users.filter(u => u.id !== target.id);
         db.projects.forEach(p => { p.memberIds = p.memberIds.filter(m => m !== target.id); });
-        Object.keys(db.sessions).forEach(k => { if (db.sessions[k] === target.id) delete db.sessions[k]; });
+        deleteUserSessions(db, target.id);
         await save(); return send(res, 200, { ok: true });
       }
       if (parts[2] === 'projects' && parts[3] && req.method === 'DELETE') {
@@ -616,9 +737,11 @@ async function handler(req, res) {
     if (pathname === '/api/projects' && req.method === 'GET')
       return send(res, 200, { projects: db.projects.filter(p => isAdmin || p.memberIds.includes(user.id)).map(projectView) });
     if (pathname === '/api/projects' && req.method === 'POST') {
-      if (!String(body.name || '').trim()) return send(res, 400, { error: 'Project name is required.' });
-      const project = { id: id(), name: String(body.name).trim(), description: String(body.description || '').trim(),
-        ownerId: user.id, memberIds: [user.id], color: body.color || '#E85D26', dueDate: body.dueDate || '', status: ['Active','At risk','On hold','Completed'].includes(body.status) ? body.status : 'Active', createdAt: now() };
+      if (!cleanStr(body.name, 120)) return send(res, 400, { error: 'Project name is required.' });
+      if (body.dueDate && !isDateStr(body.dueDate)) return send(res, 400, { error: 'Due date must be a valid date.' });
+      const project = { id: id(), name: cleanStr(body.name, 120), description: cleanStr(body.description, 2000),
+        ownerId: user.id, memberIds: [user.id], color: isColor(body.color) ? body.color : '#E85D26',
+        dueDate: isDateStr(body.dueDate) ? body.dueDate : '', status: ['Active','At risk','On hold','Completed'].includes(body.status) ? body.status : 'Active', createdAt: now() };
       db.projects.push(project);
       logActivity(db, project.id, user.id, `${user.name} created the project.`);
       await save();
@@ -636,7 +759,11 @@ async function handler(req, res) {
             .map(a => ({ ...a, user: publicUser(userById(a.userId)) })) });
       if (parts.length === 3 && req.method === 'PATCH') {
         if (project.ownerId !== user.id && !isAdmin) return send(res, 403, { error: 'Only the project owner can edit it.' });
-        ['name', 'description', 'color', 'dueDate', 'status'].forEach(k => { if (body[k] !== undefined) project[k] = body[k]; });
+        if (body.name !== undefined) { if (!cleanStr(body.name, 120)) return send(res, 400, { error: 'Project name is required.' }); project.name = cleanStr(body.name, 120); }
+        if (body.description !== undefined) project.description = cleanStr(body.description, 2000);
+        if (body.color !== undefined) { if (!isColor(body.color)) return send(res, 400, { error: 'Colour must be a hex value like #E85D26.' }); project.color = body.color; }
+        if (body.dueDate !== undefined) { if (body.dueDate && !isDateStr(body.dueDate)) return send(res, 400, { error: 'Due date must be a valid date.' }); project.dueDate = body.dueDate || ''; }
+        if (body.status !== undefined) { if (!['Active','At risk','On hold','Completed'].includes(body.status)) return send(res, 400, { error: 'Invalid project status.' }); project.status = body.status; }
         await save(); return send(res, 200, { project: projectView(project) });
       }
       if (parts.length === 3 && req.method === 'DELETE') {
@@ -658,6 +785,7 @@ async function handler(req, res) {
         return send(res,200,{activity:list.slice(0,100).map(a=>({...a,user:publicUser(userById(a.userId))}))});
       }
       if (parts[3] === 'invites' && req.method === 'GET') {
+        if(project.ownerId!==user.id&&!isAdmin) return send(res,403,{error:'Only the project owner can view invite links.'});
         return send(res,200,{invites:db.invites.filter(x=>x.projectId===project.id)
           .sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)))
           .map(x=>({...x,inviter:publicUser(userById(x.createdBy))}))});
@@ -668,6 +796,9 @@ async function handler(req, res) {
         if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return send(res,400,{error:'Enter a valid email address for the invite.'});
         const existing=db.users.find(u=>u.email===email);
         if(existing&&project.memberIds.includes(existing.id)) return send(res,409,{error:'That person is already a project member.'});
+        const pending=db.invites.filter(x=>x.projectId===project.id&&x.status==='pending'&&new Date(x.expiresAt)>new Date());
+        if(pending.length>=20) return send(res,429,{error:'Too many pending invites for this project. Revoke some first.'});
+        pending.filter(x=>x.email===email).forEach(x=>{x.status='revoked'});
         const invite={id:id(),code:crypto.randomBytes(18).toString('hex'),projectId:project.id,email,role:'member',status:'pending',
           createdBy:user.id,createdAt:now(),expiresAt:new Date(Date.now()+7*864e5).toISOString()};
         db.invites.push(invite);
@@ -675,7 +806,7 @@ async function handler(req, res) {
           text:`${user.name} invited you to join "${project.name}". Open the invite link to accept.`,read:false,createdAt:now()});
         logActivity(db,project.id,user.id,`${user.name} created an invite link for ${email}.`,'member');
         await save();
-        return send(res,201,{invite,link:`${req.headers.origin||''}/?invite=${invite.code}`});
+        return send(res,201,{invite,link:`${appOrigin(req)}/?invite=${invite.code}`});
       }
       if (parts[3] === 'invites' && parts[4] && req.method === 'DELETE') {
         if(project.ownerId!==user.id&&!isAdmin) return send(res,403,{error:'Only the project owner can revoke invites.'});
@@ -684,7 +815,8 @@ async function handler(req, res) {
         invite.status='revoked';await save();return send(res,200,{ok:true});
       }
       if (parts[3] === 'members' && req.method === 'POST') {
-        const key = String(body.usernameOrEmail || '').toLowerCase().trim();
+        if (project.ownerId !== user.id && !isAdmin) return send(res, 403, { error: 'Only the project owner can add members.' });
+        const key = cleanStr(body.usernameOrEmail, 254).toLowerCase();
         const member = db.users.find(u => u.username === key || u.email === key);
         if (!member) return send(res, 404, { error: 'No registered user with that username or email. Ask them to create an account first.' });
         if (!project.memberIds.includes(member.id)) {
@@ -697,17 +829,21 @@ async function handler(req, res) {
       }
       if (parts[3] === 'members' && parts[4] && req.method === 'DELETE') {
         if (parts[4] === project.ownerId) return send(res, 400, { error: 'The project owner cannot be removed.' });
+        if (project.ownerId !== user.id && !isAdmin && parts[4] !== user.id)
+          return send(res, 403, { error: 'Only the project owner can remove members.' });
         project.memberIds = project.memberIds.filter(m => m !== parts[4]);
+        logActivity(db, project.id, user.id, parts[4] === user.id ? `${user.name} left the project.` : `${user.name} removed a member from the project.`, 'member');
         await save(); return send(res, 200, { project: projectView(project) });
       }
       if (parts[3] === 'tasks' && req.method === 'POST') {
-        if (!String(body.title || '').trim()) return send(res, 400, { error: 'Task title is required.' });
-        const task = { id: id(), projectId: project.id, title: String(body.title).trim(),
-          description: String(body.description || '').trim(),
+        if (!cleanStr(body.title, 200)) return send(res, 400, { error: 'Task title is required.' });
+        if (body.dueDate && !isDateStr(body.dueDate)) return send(res, 400, { error: 'Due date must be a valid date.' });
+        const task = { id: id(), projectId: project.id, title: cleanStr(body.title, 200),
+          description: cleanStr(body.description, 5000),
           column: COLUMNS.includes(body.column) ? body.column : 'To Do',
           assigneeId: project.memberIds.includes(body.assigneeId) ? body.assigneeId : user.id,
           priority: ['Low', 'Medium', 'High'].includes(body.priority) ? body.priority : 'Medium',
-          dueDate: body.dueDate || '', labels: Array.isArray(body.labels) ? body.labels.slice(0, 4) : [], subtasks: sanitizeSubtasks(body.subtasks, project.memberIds), attachments: sanitizeAttachments(body.attachments, user.id), checklist: Array.isArray(body.checklist) ? body.checklist.slice(0, 12).map(c => ({ text: String(c.text || '').slice(0, 120), done: !!c.done })).filter(c => c.text) : [],
+          dueDate: isDateStr(body.dueDate) ? body.dueDate : '', labels: sanitizeLabels(body.labels), subtasks: sanitizeSubtasks(body.subtasks, project.memberIds), attachments: sanitizeAttachments(body.attachments, user.id), checklist: Array.isArray(body.checklist) ? body.checklist.slice(0, 12).map(c => ({ text: String(c.text || '').slice(0, 120), done: !!c.done })).filter(c => c.text) : [],
           createdBy: user.id, createdAt: now(), updatedAt: now() };
         db.tasks.push(task);
         notify(db, [task.assigneeId], `${user.name} assigned you a task: "${task.title}"`, user.id);
@@ -725,11 +861,13 @@ async function handler(req, res) {
 
       if (parts.length === 3 && req.method === 'PATCH') {
         const oldColumn = task.column, oldAssignee = task.assigneeId;
-        ['title', 'description', 'dueDate'].forEach(k => { if (body[k] !== undefined) task[k] = body[k]; });
+        if (body.title !== undefined) { if (!cleanStr(body.title, 200)) return send(res, 400, { error: 'Task title is required.' }); task.title = cleanStr(body.title, 200); }
+        if (body.description !== undefined) task.description = cleanStr(body.description, 5000);
+        if (body.dueDate !== undefined) { if (body.dueDate && !isDateStr(body.dueDate)) return send(res, 400, { error: 'Due date must be a valid date.' }); task.dueDate = body.dueDate || ''; }
         if (['Low', 'Medium', 'High'].includes(body.priority)) task.priority = body.priority;
-        if (Array.isArray(body.labels)) task.labels = body.labels.slice(0, 4);
+        if (Array.isArray(body.labels)) task.labels = sanitizeLabels(body.labels);
         if (Array.isArray(body.subtasks)) task.subtasks = sanitizeSubtasks(body.subtasks, project.memberIds);
-        if (Array.isArray(body.attachments)) task.attachments = sanitizeAttachments(body.attachments, user.id);
+        if (Array.isArray(body.attachments)) task.attachments = sanitizeAttachments(body.attachments, user.id, task.attachments || []);
         if (Array.isArray(body.checklist)) task.checklist = body.checklist.slice(0, 12).map(c => ({ text: String(c.text || '').slice(0, 120), done: !!c.done })).filter(c => c.text);
         if (COLUMNS.includes(body.column)) task.column = body.column;
         if (body.assigneeId && project.memberIds.includes(body.assigneeId)) task.assigneeId = body.assigneeId;
@@ -746,6 +884,8 @@ async function handler(req, res) {
         return send(res, 200, { task: taskView(task) });
       }
       if (parts.length === 3 && req.method === 'DELETE') {
+        if (task.createdBy !== user.id && project.ownerId !== user.id && !isAdmin)
+          return send(res, 403, { error: 'Only the task creator or project owner can delete this task.' });
         db.comments = db.comments.filter(c => c.taskId !== task.id);
         db.tasks = db.tasks.filter(t => t.id !== task.id);
         logActivity(db, project.id, user.id, `${user.name} deleted task "${task.title}".`);
@@ -789,7 +929,7 @@ async function handler(req, res) {
       }
       if (parts[3] === 'comments' && req.method === 'POST') {
         if (!String(body.text || '').trim()) return send(res, 400, { error: 'Comment cannot be empty.' });
-        const comment = { id: id(), taskId: task.id, userId: user.id, text: String(body.text).trim(), createdAt: now() };
+        const comment = { id: id(), taskId: task.id, userId: user.id, text: cleanStr(body.text, 2000), createdAt: now() };
         db.comments.push(comment);
         notify(db, project.memberIds, `${user.name} commented on "${task.title}".`, user.id);
         logActivity(db, project.id, user.id, `${user.name} commented on "${task.title}".`);
