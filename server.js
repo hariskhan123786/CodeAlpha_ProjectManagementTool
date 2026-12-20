@@ -124,9 +124,12 @@ function seed() {
   if (IS_PROD && !process.env.ADMIN_PASSWORD) console.warn('ADMIN_PASSWORD not set: admin seeded with a random password; use forgot-password to set one.');
   const admin = mk('u_admin', 'Haris Khan', 'admin', ADMIN_EMAIL, adminPw, 'admin');
   if (IS_PROD) return { users: [admin], sessions: {}, projects: [], tasks: [], comments: [], notifications: [], invites: [], password_resets: [], activity: [] };
-  const haris = mk('u_haris', 'Haris Khan', 'haris', 'haris@demo.com', 'demo1234');
-  const ali = mk('u_ali', 'Ali Raza', 'ali', 'ali@demo.com', 'demo1234');
-  const sara = mk('u_sara', 'Sara Ahmed', 'sara', 'sara@demo.com', 'demo1234');
+  // Demo accounts are disabled by default: random unknown password unless
+  // DEMO_PASSWORD is explicitly set in the environment (local dev only).
+  const demoPw = process.env.DEMO_PASSWORD || crypto.randomBytes(24).toString('base64url');
+  const haris = mk('u_haris', 'Haris Khan', 'haris', 'haris@demo.com', demoPw);
+  const ali = mk('u_ali', 'Ali Raza', 'ali', 'ali@demo.com', demoPw);
+  const sara = mk('u_sara', 'Sara Ahmed', 'sara', 'sara@demo.com', demoPw);
   const p1 = { id: 'p_demo', name: 'Website Launch', description: 'Marketing site redesign — landing page, pricing and blog. Ship before the end of the month.', ownerId: haris.id, memberIds: [haris.id, ali.id, sara.id], color: '#E85D26', dueDate: daysFromNow(21), status: 'Active', createdAt: now() };
   const p2 = { id: 'p_mobile', name: 'Mobile App v2', description: 'Second release of the companion app: offline mode, push notifications and a fresh home screen.', ownerId: haris.id, memberIds: [haris.id, sara.id], color: '#1F6F5B', dueDate: daysFromNow(35), status: 'Active', createdAt: now() };
   const p3 = { id: 'p_brand', name: 'Brand Refresh', description: 'New logo system, colour palette and social templates for the 2027 rebrand.', ownerId: ali.id, memberIds: [ali.id, haris.id], color: '#B7791F', dueDate: daysFromNow(14), status: 'At risk', createdAt: now() };
